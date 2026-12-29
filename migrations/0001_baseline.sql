@@ -25,9 +25,9 @@ CREATE TABLE IF NOT EXISTS sessions (
   user_id TEXT NOT NULL,
   created_at TEXT NOT NULL,
   expires_at TEXT NOT NULL,
-  FOREIGN KEY (user_id) REFERENCES users(id),
   token_hash TEXT,
-  last_seen_at TEXT
+  last_seen_at TEXT,
+  FOREIGN KEY (user_id) REFERENCES users(id)
 );
 
 CREATE TABLE IF NOT EXISTS setup_tokens (
@@ -123,12 +123,12 @@ CREATE TABLE IF NOT EXISTS attendance (
   time_in TEXT,
   time_out TEXT,
   is_sample INTEGER NOT NULL DEFAULT 0,
-  FOREIGN KEY (staff_id) REFERENCES users(id),
   shift_id TEXT,
   late_minutes INTEGER,
   ot_minutes INTEGER,
   corrected_at TEXT,
-  corrected_by TEXT
+  corrected_by TEXT,
+  FOREIGN KEY (staff_id) REFERENCES users(id)
 );
 
 CREATE TABLE IF NOT EXISTS rate_limits (

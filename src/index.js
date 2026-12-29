@@ -3,11 +3,19 @@
  * Data lives in a private D1 database. Secrets are Worker bindings, never in source.
  */
 import { handleOps } from "./ops.js";
+import { handleEventMode } from "./event_mode.js";
 
 const ALLOWED_ORIGINS = [
   "https://www.migranjaevents.com",
-  "https://migranjaevents.com"
+  "https://migranjaevents.com",
+  "https://migranja-preview.pages.dev"
 ];
+
+function isAllowedOrigin(origin) {
+  if (!origin) return false;
+  if (ALLOWED_ORIGINS.includes(origin)) return true;
+  return /^https:\/\/[a-z0-9-]+\.migranja-preview\.pages\.dev$/i.test(origin);
+}
 
 const TZ = "Asia/Manila";
 const PBKDF2_ITERATIONS = 100000;
@@ -615,6 +623,9 @@ async function handle(request, env, url, requestId) {
     return listAudit(env, request);
   }
 
+  const emResponse = await handleEventMode(request, env, user, url);
+  if (emResponse) return emResponse;
+
   const opsResponse = await handleOps(request, env, url, user);
   if (opsResponse) return opsResponse;
 
@@ -646,12 +657,12 @@ function publicUser(user) {
 
 function originAllowed(request) {
   const origin = request.headers.get("Origin") || "";
-  return !origin || ALLOWED_ORIGINS.includes(origin);
+  return !origin || isAllowedOrigin(origin);
 }
 
 function corsHeaders(request) {
   const origin = request.headers.get("Origin") || "";
-  const allowed = ALLOWED_ORIGINS.includes(origin) ? origin : ALLOWED_ORIGINS[0];
+  const allowed = isAllowedOrigin(origin) ? origin : ALLOWED_ORIGINS[0];
   return {
     "Access-Control-Allow-Origin": allowed,
     "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
@@ -2215,9 +2226,16 @@ async function cleanupSmoke(request, env, user) {
     attendance: { table: "attendance", idCol: "id" },
     event_details: { table: "event_details", idCol: "event_id" },
     event_item_allocations: { table: "event_item_allocations", idCol: "id" },
-    payment_schedule: { table: "payment_schedule", idCol: "id" }
+    payment_schedule: { table: "payment_schedule", idCol: "id" },
+    attachment_blobs: { table: "attachment_blobs", idCol: "attachment_id" },
+    attachments: { table: "attachments", idCol: "id" },
+    sync_ops: { table: "sync_ops", idCol: "id" },
+    run_sheet_steps: { table: "run_sheet_steps", idCol: "id" },
+    incidents: { table: "incidents", idCol: "id" },
+    event_arrivals: { table: "event_arrivals", idCol: "id" },
+    devices: { table: "devices", idCol: "id" }
   };
-  const deleteOrder = ["quote_lines", "hk_template_items", "inventory_moves", "po_lines", "payment_schedule", "payments", "event_item_allocations", "event_details", "contracts", "events", "quotes", "purchase_orders", "expenses", "inventory_items", "leave_requests", "leads", "clients", "areas", "hk_templates", "requests", "attendance"];
+  const deleteOrder = ["attachment_blobs", "attachments", "sync_ops", "run_sheet_steps", "incidents", "event_arrivals", "devices", "quote_lines", "hk_template_items", "inventory_moves", "po_lines", "payment_schedule", "payments", "event_item_allocations", "event_details", "contracts", "events", "quotes", "purchase_orders", "expenses", "inventory_items", "leave_requests", "leads", "clients", "areas", "hk_templates", "requests", "attendance"];
   const taggedIds = new Map();
   const add = (table, id) => {
     if (!table || !id || !tables[table]) return;
@@ -2400,6 +2418,13 @@ async function removeSample(request, env, user) {
   }
   const results = await env.DB.batch([
     env.DB.prepare("DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE IFNULL(is_sample, 0) = 1)"),
+    env.DB.prepare("DELETE FROM attachment_blobs WHERE IFNULL(is_sample, 0) = 1"),
+    env.DB.prepare("DELETE FROM attachments WHERE IFNULL(is_sample, 0) = 1"),
+    env.DB.prepare("DELETE FROM sync_ops WHERE IFNULL(is_sample, 0) = 1"),
+    env.DB.prepare("DELETE FROM run_sheet_steps WHERE IFNULL(is_sample, 0) = 1"),
+    env.DB.prepare("DELETE FROM incidents WHERE IFNULL(is_sample, 0) = 1"),
+    env.DB.prepare("DELETE FROM event_arrivals WHERE IFNULL(is_sample, 0) = 1"),
+    env.DB.prepare("DELETE FROM devices WHERE IFNULL(is_sample, 0) = 1"),
     env.DB.prepare("DELETE FROM quote_lines WHERE IFNULL(is_sample, 0) = 1"),
     env.DB.prepare("DELETE FROM po_lines WHERE IFNULL(is_sample, 0) = 1"),
     env.DB.prepare("DELETE FROM hk_template_items WHERE IFNULL(is_sample, 0) = 1"),

@@ -299,7 +299,7 @@ export async function handleOps(request, env, url, user) {
       if (["/api/areas", "/api/hk/templates"].includes(path) && user.role === "staff") {
         return deny(request);
       }
-      if (["/api/payments", "/api/quotes", "/api/contracts", "/api/packages"].includes(path) && !isOwner(user)) {
+      if (["/api/payments", "/api/contracts", "/api/packages"].includes(path) && !isOwner(user)) {
         return denyMoney(request);
       }
       return entry.create(request, env, user);
@@ -338,7 +338,7 @@ export async function handleOps(request, env, url, user) {
     for (const [name, res, fn] of patchers) {
       if (parts[1] === name && parts.length === 3) {
         if (!allow(user, res, "write")) return deny(request);
-        if (["packages", "quotes", "contracts"].includes(name) && !isOwner(user)) return denyMoney(request);
+        if (["packages", "contracts"].includes(name) && !isOwner(user)) return denyMoney(request);
         return fn(id, request, env, user);
       }
     }
@@ -382,7 +382,7 @@ export async function handleOps(request, env, url, user) {
   }
 
   if (parts[0] === "api" && parts[1] === "quotes" && parts[3] === "accept" && method === "POST") {
-    if (!isOwner(user)) return denyMoney(request);
+    if (!allow(user, "sales", "write")) return deny(request);
     return acceptQuote(parts[2], request, env, user);
   }
   if (parts[0] === "api" && parts[1] === "payments" && parts[3] === "void" && method === "POST") {
@@ -586,9 +586,13 @@ async function dashboard(env, request, user) {
     .slice(0, 8)
     .map((row) => ({ id: row.id, date: row.date, client: row.client, title: row.title, status: row.status, is_sample: row.is_sample }));
 
+  const openIncidents = isOwner(user)
+    ? (await listBy(env, request, "SELECT i.id, i.event_id, i.type, i.severity, i.detail, i.status, i.created_at, i.is_sample, e.title AS event_title, e.date AS event_date FROM incidents i LEFT JOIN events e ON e.id = i.event_id WHERE i.status = 'open' ORDER BY i.created_at DESC LIMIT 20")).filter((row) => matchMode(row, demoMode ? "all" : "real"))
+    : [];
   const realKpis = kpis("real");
   const sampleKpis = kpis("sample");
   const mainKpis = demoMode ? kpis("all") : realKpis;
+  if (isOwner(user)) mainKpis.openIncidents = openIncidents.length;
   if (!isOwner(user)) {
     for (const pack of [realKpis, sampleKpis, mainKpis]) {
       delete pack.revenueMonth;
@@ -603,6 +607,7 @@ async function dashboard(env, request, user) {
     kpis: mainKpis,
     sampleKpis,
     chart: isOwner(user) ? chart : months.map((key) => ({ month: key, label: monthLabel(key) })),
+    ...(isOwner(user) ? { openIncidents } : {}),
     upcoming: demoMode ? upcoming : upcoming.filter((row) => !row.is_sample),
     lowStock: stock.filter((row) => (demoMode || !row.is_sample) && Number(row.qty_on_hand || 0) <= Number(row.reorder_level || 0)).slice(0, 8).map((row) => presentItem(row, user))
   }, 200, request);
@@ -917,7 +922,8 @@ async function listQuotes(env, request, user) {
     byQuote[line.quote_id].push(line);
   }
   const shaped = quotes.map((row) => withPesos({ ...row, lines: (byQuote[row.id] || []).map((line) => withPesos(line, QUOTE_MONEY)) }, QUOTE_MONEY));
-  return json({ quotes: isOwner(user) ? shaped : shaped.map((row) => ({ ...stripMoneyFields(row, QUOTE_MONEY), lines: (row.lines || []).map((line) => stripMoneyFields(line, QUOTE_MONEY)) })), statuses: QUOTE_STATUSES }, 200, request);
+  const canSeeQuotes = isOwner(user) || user.role === "admin";
+  return json({ quotes: canSeeQuotes ? shaped : shaped.map((row) => ({ ...stripMoneyFields(row, QUOTE_MONEY), lines: (row.lines || []).map((line) => stripMoneyFields(line, QUOTE_MONEY)) })), statuses: QUOTE_STATUSES }, 200, request);
 }
 
 async function insertQuoteStatements(env, user, request, payload) {
