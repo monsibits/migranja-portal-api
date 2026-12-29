@@ -56,7 +56,6 @@ async function req(token, method, path, body) {
 }
 import assert from "node:assert/strict";
 
-import assert from "node:assert/strict";
 const run = `p2qa-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`;
 console.log(`Fixes test_run=${run}`);
 let passed = 0, failed = 0;
