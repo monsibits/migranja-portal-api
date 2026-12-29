@@ -2251,30 +2251,60 @@ async function pnlReport(env, request, user) {
     FROM payroll_periods p JOIN payroll_lines l ON l.period_id = p.id
     WHERE p.status = 'paid' AND p.end_date >= ? AND p.end_date <= ?
     GROUP BY p.id, p.end_date, p.is_sample`, [from, to]);
+  let posSales = [];
+  try {
+    posSales = await listBy(env, request, "SELECT channel, total_cents, cost_cents, is_sample FROM pos_sales WHERE voided_at IS NULL AND business_date >= ? AND business_date <= ?", [from, to]);
+  } catch {}
   const payrollRows = payroll.map((row) => ({ ...row, category: "payroll", amount: row.amount || 0 }));
   const allExpenses = expenses.concat(payrollRows);
   const split = (rows, isSample) => rows.filter((row) => Boolean(row.is_sample) === isSample);
-  const incomeOf = (rows) => rows.reduce((s, r) => s + (r.kind === "refund" ? -r.amount : r.amount || 0), 0);
-  const expOf = (rows) => rows.reduce((s, r) => s + (r.amount || 0), 0);
+  const payCentsOf = (rows) => rows.reduce((s, r) => {
+    const c = r.amount_cents != null ? Number(r.amount_cents) : Math.round((Number(r.amount) || 0) * 100);
+    return s + (r.kind === "refund" ? -c : c);
+  }, 0);
+  const expCentsOf = (rows) => rows.reduce((s, r) => s + (r.amount_cents != null ? Number(r.amount_cents) : Math.round((Number(r.amount) || 0) * 100)), 0);
+  const posCentsOf = (rows) => rows.reduce((s, r) => s + Number(r.total_cents || 0), 0);
   const visibleExp = demoMode ? allExpenses : allExpenses.filter((r) => !r.is_sample);
+  const visiblePos = demoMode ? posSales : posSales.filter((r) => !r.is_sample);
   const byCat = {};
   for (const row of visibleExp) {
     const cat = row.category || "other";
     byCat[cat] = (byCat[cat] || 0) + (row.amount || 0);
   }
-  const realIncome = incomeOf(split(payments, false));
-  const realExpense = expOf(split(allExpenses, false));
-  const sampleIncome = incomeOf(split(payments, true));
-  const sampleExpense = expOf(split(allExpenses, true));
-  const income = demoMode ? realIncome + sampleIncome : realIncome;
-  const expense = demoMode ? realExpense + sampleExpense : realExpense;
+  const realEventCents = payCentsOf(split(payments, false));
+  const sampleEventCents = payCentsOf(split(payments, true));
+  const realPosCents = posCentsOf(split(posSales, false));
+  const samplePosCents = posCentsOf(split(posSales, true));
+  const realExpCents = expCentsOf(split(allExpenses, false));
+  const sampleExpCents = expCentsOf(split(allExpenses, true));
+  const eventIncomeCents = demoMode ? realEventCents + sampleEventCents : realEventCents;
+  const posIncomeCents = demoMode ? realPosCents + samplePosCents : realPosCents;
+  const posEventCents = visiblePos.filter((r) => r.channel === "event").reduce((s, r) => s + Number(r.total_cents || 0), 0);
+  const posExpoCents = visiblePos.filter((r) => r.channel === "expo").reduce((s, r) => s + Number(r.total_cents || 0), 0);
+  const posWalkinCents = visiblePos.filter((r) => r.channel === "walk-in").reduce((s, r) => s + Number(r.total_cents || 0), 0);
+  const posCostCents = visiblePos.reduce((s, r) => s + Number(r.cost_cents || 0), 0);
+  const incomeCents = eventIncomeCents + posIncomeCents;
+  const expenseCents = demoMode ? realExpCents + sampleExpCents : realExpCents;
+  const income = Math.round(incomeCents) / 100;
+  const expense = Math.round(expenseCents) / 100;
   return json({
     from, to, range, demoMode,
     income,
     expenses: expense,
-    net: income - expense,
+    net: Math.round(incomeCents - expenseCents) / 100,
+    income_cents: incomeCents,
+    expenses_cents: expenseCents,
+    net_cents: incomeCents - expenseCents,
+    event_payments_cents: eventIncomeCents,
+    pos_cents: posIncomeCents,
+    pos_by_channel: {
+      event_cents: posEventCents,
+      expo_cents: posExpoCents,
+      walkin_cents: posWalkinCents,
+      cost_cents: posCostCents
+    },
     byCategory: Object.keys(byCat).sort().map((k) => ({ category: k, amount: byCat[k] })),
-    sample: { income: sampleIncome, expenses: sampleExpense }
+    sample: { income: Math.round(sampleEventCents + samplePosCents) / 100, expenses: Math.round(sampleExpCents) / 100 }
   }, 200, request);
 }
 
@@ -2288,26 +2318,50 @@ async function cashflowReport(env, request, user) {
     FROM payroll_periods p JOIN payroll_lines l ON l.period_id = p.id
     WHERE p.status = 'paid' AND p.end_date >= ? AND p.end_date <= ?
     GROUP BY p.id, p.end_date, p.is_sample`, [from, to]);
+  let posLedger = [];
+  try {
+    posLedger = await listBy(env, request, "SELECT business_date, kind, amount_cents, is_sample FROM pos_ledger WHERE source_type = 'pos_sale' AND business_date >= ? AND business_date <= ?", [from, to]);
+  } catch {}
   const days = {};
-  const add = (date, field, amount, isSample) => {
+  const addCents = (date, field, cents, isSample) => {
     const key = String(date).slice(0, 10);
-    if (!days[key]) days[key] = { date: key, in: 0, out: 0, sampleIn: 0, sampleOut: 0 };
-    if (isSample) days[key][field === "in" ? "sampleIn" : "sampleOut"] += amount;
-    else days[key][field] += amount;
+    if (!days[key]) days[key] = { date: key, inCents: 0, outCents: 0, sampleInCents: 0, sampleOutCents: 0 };
+    if (isSample) days[key][field === "in" ? "sampleInCents" : "sampleOutCents"] += Number(cents || 0);
+    else days[key][field === "in" ? "inCents" : "outCents"] += Number(cents || 0);
   };
-  for (const p of payments) add(p.received_at, p.kind === "refund" ? "out" : "in", p.amount || 0, p.is_sample);
-  for (const e of expenses) add(e.date, "out", e.amount || 0, e.is_sample);
-  for (const p of petty) add(p.date, p.kind === "in" ? "in" : "out", p.amount || 0, p.is_sample);
-  for (const p of payroll) add(p.date, "out", p.amount || 0, p.is_sample);
+  for (const p of payments) addCents(p.received_at, p.kind === "refund" ? "out" : "in", p.amount_cents != null ? p.amount_cents : Math.round((p.amount || 0) * 100), p.is_sample);
+  for (const e of expenses) addCents(e.date, "out", e.amount_cents != null ? e.amount_cents : Math.round((e.amount || 0) * 100), e.is_sample);
+  for (const p of petty) addCents(p.date, p.kind === "in" ? "in" : "out", p.amount_cents != null ? p.amount_cents : Math.round((p.amount || 0) * 100), p.is_sample);
+  for (const p of payroll) addCents(p.date, "out", Math.round((p.amount || 0) * 100), p.is_sample);
+  let posInCents = 0, posOutCents = 0;
+  for (const l of posLedger) {
+    const isRev = l.kind === "reversal" || Number(l.amount_cents) < 0;
+    const abs = Math.abs(Number(l.amount_cents || 0));
+    addCents(l.business_date, isRev ? "out" : "in", abs, l.is_sample);
+    if (demoMode || !l.is_sample) {
+      if (isRev) posOutCents += abs;
+      else posInCents += abs;
+    }
+  }
   const rows = Object.values(days).sort((a, b) => a.date.localeCompare(b.date));
-  let balance = 0;
+  let balanceCents = 0;
   const series = rows.map((row) => {
-    const incoming = row.in + (demoMode ? row.sampleIn : 0);
-    const outgoing = row.out + (demoMode ? row.sampleOut : 0);
-    balance += (incoming - outgoing);
-    return { ...row, in: incoming, out: outgoing, net: incoming - outgoing, running: balance };
+    const inC = row.inCents + (demoMode ? row.sampleInCents : 0);
+    const outC = row.outCents + (demoMode ? row.sampleOutCents : 0);
+    balanceCents += (inC - outC);
+    return {
+      date: row.date,
+      in: inC / 100, out: outC / 100, net: (inC - outC) / 100, running: balanceCents / 100,
+      in_cents: inC, out_cents: outC, net_cents: inC - outC, running_cents: balanceCents
+    };
   });
-  return json({ from, to, range, demoMode, days: series, totals: { in: series.reduce((s, r) => s + r.in, 0), out: series.reduce((s, r) => s + r.out, 0), net: balance } }, 200, request);
+  const totalInCents = series.reduce((s, r) => s + r.in_cents, 0);
+  const totalOutCents = series.reduce((s, r) => s + r.out_cents, 0);
+  return json({
+    from, to, range, demoMode, days: series,
+    pos: { in_cents: posInCents, out_cents: posOutCents, net_cents: posInCents - posOutCents },
+    totals: { in: totalInCents / 100, out: totalOutCents / 100, net: balanceCents / 100, in_cents: totalInCents, out_cents: totalOutCents, net_cents: balanceCents }
+  }, 200, request);
 }
 
 async function eventProfitList(env, request, user) {
@@ -2320,17 +2374,34 @@ async function eventProfitList(env, request, user) {
   const expenses = await listBy(env, request, "SELECT event_id, is_sample, SUM(amount) AS direct FROM expenses WHERE voided_at IS NULL AND event_id IS NOT NULL GROUP BY event_id, is_sample");
   const labor = await listBy(env, request, `SELECT s.event_id, s.is_sample, SUM(IFNULL(p.daily_rate, IFNULL(p.rate, 0))) AS labor
     FROM shifts s LEFT JOIN staff_profiles p ON p.user_id = s.staff_id WHERE s.event_id IS NOT NULL GROUP BY s.event_id, s.is_sample`);
+  let posEventRows = [], posOtherRows = [];
+  try {
+    const sf = includeSample ? "" : " AND IFNULL(is_sample,0)=0";
+    posEventRows = await listBy(env, request, `SELECT event_id, SUM(total_cents) AS rev_cents, SUM(cost_cents) AS cost_cents FROM pos_sales WHERE voided_at IS NULL AND channel = 'event' AND event_id IS NOT NULL${sf} GROUP BY event_id`);
+    posOtherRows = await listBy(env, request, `SELECT channel, SUM(total_cents) AS rev_cents, SUM(cost_cents) AS cost_cents FROM pos_sales WHERE voided_at IS NULL AND channel IN ('expo','walk-in')${sf} GROUP BY channel`);
+  } catch {}
   const expMap = Object.fromEntries(expenses.map((r) => [r.event_id, r.direct || 0]));
   const labMap = Object.fromEntries(labor.map((r) => [r.event_id, r.labor || 0]));
+  const posMap = Object.fromEntries(posEventRows.map((r) => [r.event_id, { rev: Number(r.rev_cents || 0), cost: Number(r.cost_cents || 0) }]));
   const rows = balances.map((row) => {
     const direct = expMap[row.event_id] || 0;
     const laborCost = labMap[row.event_id] || 0;
     const contract = row.contract_total || 0;
-    const collected = row.collected || 0;
-    const margin = contract - direct - laborCost;
-    return { ...row, direct, labor: laborCost, consumables: 0, margin, collected };
+    const pos = posMap[row.event_id] || { rev: 0, cost: 0 };
+    const collected = Math.round((row.collected || 0) * 100 + pos.rev) / 100;
+    const margin = Math.round((contract - direct - laborCost) * 100 + pos.rev - pos.cost) / 100;
+    return { ...row, direct, labor: laborCost, consumables: pos.cost / 100, pos_revenue_cents: pos.rev, pos_cost_cents: pos.cost, margin, collected };
   });
-  return json({ events: rows }, 200, request);
+  const otherMap = Object.fromEntries(posOtherRows.map((r) => [r.channel, { rev_cents: Number(r.rev_cents || 0), cost_cents: Number(r.cost_cents || 0) }]));
+  return json({
+    events: rows,
+    pos_non_event: {
+      expo_cents: otherMap.expo ? otherMap.expo.rev_cents : 0,
+      expo_cost_cents: otherMap.expo ? otherMap.expo.cost_cents : 0,
+      walkin_cents: otherMap["walk-in"] ? otherMap["walk-in"].rev_cents : 0,
+      walkin_cost_cents: otherMap["walk-in"] ? otherMap["walk-in"].cost_cents : 0
+    }
+  }, 200, request);
 }
 
 async function eventProfitOne(env, request, user, id) {
@@ -2339,6 +2410,12 @@ async function eventProfitOne(env, request, user, id) {
   const expenseRows = await listBy(env, request, "SELECT * FROM expenses WHERE event_id = ? AND voided_at IS NULL ORDER BY date", [id]);
   const laborRows = await listBy(env, request, `SELECT SUM(IFNULL(p.daily_rate, IFNULL(p.rate, 0))) AS labor
     FROM shifts s LEFT JOIN staff_profiles p ON p.user_id = s.staff_id WHERE s.event_id = ?`, [id]);
+  let posRev = 0, posCost = 0;
+  try {
+    const pr = await env.DB.prepare("SELECT COALESCE(SUM(total_cents),0) AS rev, COALESCE(SUM(cost_cents),0) AS cost FROM pos_sales WHERE voided_at IS NULL AND channel = 'event' AND event_id = ?").bind(id).first();
+    posRev = Number(pr && pr.rev) || 0;
+    posCost = Number(pr && pr.cost) || 0;
+  } catch {}
   const direct = expenseRows.reduce((sum, row) => sum + (Number(row.amount) || 0), 0);
   const laborCost = Number(laborRows[0] && laborRows[0].labor) || 0;
   const contract = Number(balance.contract_total) || 0;
@@ -2346,9 +2423,11 @@ async function eventProfitOne(env, request, user, id) {
     ...balance,
     direct,
     labor: laborCost,
-    consumables: 0,
-    margin: contract - direct - laborCost,
-    collected: Number(balance.collected) || 0
+    consumables: posCost / 100,
+    pos_revenue_cents: posRev,
+    pos_cost_cents: posCost,
+    margin: Math.round((contract - direct - laborCost) * 100 + posRev - posCost) / 100,
+    collected: Math.round((Number(balance.collected) || 0) * 100 + posRev) / 100
   };
   return json({ event, expenses: expenseRows.map((row) => withPesos(row, ["amount"])) }, 200, request);
 }

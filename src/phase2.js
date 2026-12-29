@@ -4,7 +4,7 @@
  */
 import {
   allow, clientIp, fileResponse, getDemoMode, isoNow, json, originAllowed,
-  randomId, readJson, sha256Hex
+  randomId, readJson, sha256Hex, toCsv, toXlsx
 } from "./index.js";
 
 class P2Error extends Error {
@@ -835,6 +835,731 @@ async function p2ListVoidRequests(c) {
   return p2Ok(c, { requests: rows });
 }
 
+
+// --- Slice 2: Payment schedules, stock counts, device revocation, reviews, Owner reports ---
+
+async function p2ListSchedules(c) {
+  if (c.user.role === "staff") p2Fail("You do not have access to event payment schedules.", 403, "forbidden");
+  const eventId = c.url.searchParams.get("event_id") ? p2Id(c.url.searchParams.get("event_id"), "event") : null;
+  const contractId = c.url.searchParams.get("contract_id") ? p2Id(c.url.searchParams.get("contract_id"), "contract") : null;
+  const quoteId = c.url.searchParams.get("quote_id") ? p2Id(c.url.searchParams.get("quote_id"), "quote") : null;
+  const clauses = [c.filter("s")];
+  const args = [];
+  if (eventId) { clauses.push("s.event_id=?"); args.push(eventId); }
+  if (contractId) { clauses.push("s.contract_id=?"); args.push(contractId); }
+  if (quoteId) { clauses.push("ct.quote_id=?"); args.push(quoteId); }
+  // Admin sees only schedules linked to quotes/contracts they can access (full quote access), no finance totals.
+  if (c.user.role === "admin") {
+    clauses.push("(ct.quote_id IS NOT NULL OR e.quote_id IS NOT NULL)");
+  }
+  const rows = await c.all(
+    `SELECT s.id, s.event_id, s.contract_id, s.kind, s.due_date,
+            COALESCE(s.amount_cents, s.amount*100) AS amount_cents, s.notes, s.is_sample, s.created_at,
+            COALESCE(x.schedule_type, s.kind) AS schedule_type,
+            COALESCE(x.paid_cents, 0) AS paid_cents,
+            COALESCE(x.status, 'unpaid') AS status,
+            ct.number AS contract_number, ct.quote_id, ct.client_name AS contract_client,
+            e.title AS event_title, e.client AS event_client, e.date AS event_date
+     FROM payment_schedule s
+     LEFT JOIN phase2_schedule x ON x.id=s.id
+     LEFT JOIN contracts ct ON ct.id=s.contract_id
+     LEFT JOIN events e ON e.id=s.event_id
+     WHERE ${clauses.join(" AND ")}
+     ORDER BY s.due_date ASC, s.created_at ASC LIMIT 500`, ...args);
+  const installments = rows.map(r => {
+    const remaining = Math.max(0, Number(r.amount_cents || 0) - Number(r.paid_cents || 0));
+    const overdue = Boolean(remaining > 0 && r.due_date && r.due_date < c.day);
+    return {
+      id: r.id, event_id: r.event_id, contract_id: r.contract_id, quote_id: r.quote_id || null,
+      contract_number: r.contract_number || null,
+      client_name: r.contract_client || r.event_client || "",
+      event_title: r.event_title || r.event_client || "",
+      event_date: r.event_date || null,
+      kind: r.kind, schedule_type: r.schedule_type, due_date: r.due_date,
+      amount_cents: Number(r.amount_cents || 0),
+      paid_cents: Number(r.paid_cents || 0),
+      remaining_cents: remaining,
+      status: remaining === 0 && Number(r.amount_cents || 0) > 0 ? "paid" : (Number(r.paid_cents || 0) > 0 ? "partial" : "unpaid"),
+      overdue,
+      due_today: Boolean(remaining > 0 && r.due_date === c.day),
+      notes: r.notes || "",
+      is_sample: r.is_sample
+    };
+  });
+  const out = { installments, today: c.day };
+  if (c.user.role === "owner") {
+    out.totals = {
+      scheduled_cents: p2Sum(installments, i => i.amount_cents),
+      paid_cents: p2Sum(installments, i => i.paid_cents),
+      remaining_cents: p2Sum(installments, i => i.remaining_cents),
+      overdue_cents: p2Sum(installments.filter(i => i.overdue), i => i.remaining_cents)
+    };
+  }
+  return p2Ok(c, out);
+}
+
+async function p2OverdueSchedules(c) {
+  if (c.user.role === "staff") p2Fail("You do not have access to event payment schedules.", 403, "forbidden");
+  const res = await p2ListSchedules(c);
+  const data = await res.json();
+  const overdue = (data.installments || []).filter(i => i.overdue);
+  const dueToday = (data.installments || []).filter(i => i.due_today);
+  const out = { overdue, due_today: dueToday, today: c.day };
+  if (c.user.role === "owner") {
+    out.overdue_total_cents = p2Sum(overdue, i => i.remaining_cents);
+  }
+  return p2Ok(c, out);
+}
+
+async function p2CreateSchedule(c) {
+  p2Owner(c);
+  return p2Write(c, "schedule.create", async (ctx, key) => {
+    const rows = await ctx.all(
+      `SELECT s.id, s.event_id, s.contract_id, s.kind, s.due_date, COALESCE(s.amount_cents, s.amount*100) AS amount_cents,
+              s.notes, x.status, x.paid_cents
+       FROM payment_schedule s JOIN phase2_schedule x ON x.id=s.id
+       WHERE s.contract_id=? OR (s.contract_id IS NULL AND s.event_id=?)
+       ORDER BY s.due_date ASC`, key.split("|")[0] || null, key.split("|")[1] || null);
+    return { installments: rows };
+  }, async () => {
+    const b = c.body;
+    let contract = null;
+    let eventId = b.event_id ? p2Id(b.event_id, "event") : null;
+    let contractId = b.contract_id ? p2Id(b.contract_id, "contract") : null;
+    if (contractId) {
+      contract = await c.one("SELECT * FROM contracts WHERE id=?", contractId);
+      if (!contract) p2Fail("Contract not found.", 404);
+      if (!eventId) eventId = contract.event_id || null;
+    }
+    if (!contractId && !eventId) p2Fail("Select a contract or event.");
+    if (eventId && !await c.one("SELECT id FROM events WHERE id=?", eventId)) p2Fail("Event not found.", 404);
+
+    let items = b.installments;
+    if (!items && contract) {
+      // Auto-generate 50% deposit, 25% progress, 25% balance from contract total
+      const total = Number(contract.total_cents ?? (contract.total * 100));
+      if (total <= 0) p2Fail("Contract total must be greater than zero.");
+      const dep = Number(contract.deposit_due_cents ?? (contract.deposit_due * 100)) || Math.round(total * 0.5);
+      const rem = Math.max(0, total - dep);
+      const prog = Math.floor(rem / 2);
+      const bal = rem - prog;
+      const evDate = contract.event_date || p2AddDays(c.day, 30);
+      items = [
+        { kind: "deposit", amount_cents: dep, due_date: c.day, notes: "Reservation deposit" },
+        ...(prog > 0 ? [{ kind: "progress", amount_cents: prog, due_date: p2AddDays(evDate, -14), notes: "Progress payment" }] : []),
+        ...(bal > 0 ? [{ kind: "balance", amount_cents: bal, due_date: p2AddDays(evDate, -7), notes: "Final balance" }] : [])
+      ];
+    }
+    if (!Array.isArray(items) || items.length < 1 || items.length > 20) p2Fail("Add between 1 and 20 installments.");
+    const statements = [];
+    if (contractId) {
+      statements.push(c.check("already_scheduled", "EXISTS(SELECT 1 FROM payment_schedule WHERE contract_id=?)", contractId));
+    } else {
+      statements.push(c.check("already_scheduled", "EXISTS(SELECT 1 FROM payment_schedule WHERE event_id=? AND contract_id IS NULL)", eventId));
+    }
+    let totalSched = 0;
+    const createdIds = [];
+    for (const it of items) {
+      const kind = p2Text(it?.kind || "progress", "installment type", { required: true, max: 40 }).toLowerCase();
+      if (!["deposit", "downpayment", "reservation", "progress", "balance", "security_deposit"].includes(kind)) {
+        p2Fail("Choose deposit, progress or balance for each installment.");
+      }
+      const amt = p2Money(it || {}, "amount", { label: "installment amount", min: 1 });
+      const due = p2ValidDay(it?.due_date || c.day);
+      const notes = p2Text(it?.notes, "notes", { max: 400 });
+      const sid = randomId();
+      createdIds.push(sid);
+      totalSched += amt;
+      statements.push(c.st(
+        `INSERT INTO payment_schedule(id,event_id,contract_id,kind,due_date,amount,notes,is_sample,created_at,amount_cents)
+         VALUES(?,?,?,?,?,?,?,?,?,?)`,
+        sid, eventId, contractId, kind, due, Math.round(amt / 100), notes, c.sample, c.now, amt
+      ));
+      statements.push(c.ins("phase2_schedule", {
+        id: sid, schedule_type: kind, status: "unpaid", paid_cents: 0, updated_at: c.now
+      }));
+    }
+    if (contract) {
+      const cTotal = Number(contract.total_cents ?? (contract.total * 100));
+      if (cTotal > 0 && totalSched > cTotal) p2Fail("Scheduled installments cannot exceed the contract total.");
+    }
+    const key = `${contractId || ""}|${eventId || ""}`;
+    statements.push(c.audit("schedule_create", "payment_schedule", contractId || eventId, null, {
+      contract_id: contractId, event_id: eventId, count: createdIds.length, total_cents: totalSched
+    }));
+    return { id: key, statements };
+  });
+}
+
+async function p2RecordEventPayment(c) {
+  p2Owner(c);
+  return p2Write(c, "event_payment.create", async (ctx, id) => {
+    const payment = await ctx.one("SELECT * FROM payments WHERE id=?", id);
+    const allocations = await ctx.all("SELECT * FROM phase2_allocations WHERE payment_id=?", id);
+    return { payment, allocations };
+  }, async () => {
+    const b = c.body;
+    const amt = p2Money(b, "amount", { label: "payment amount", min: 1 });
+    const method = String(b.method || "cash").trim().toLowerCase();
+    if (!["cash", "gcash", "maya", "bank", "card", "check"].includes(method)) p2Fail("Choose a valid payment method.");
+    const kind = String(b.kind || "downpayment").trim().toLowerCase();
+    if (!["reservation", "downpayment", "deposit", "progress", "balance", "security_deposit", "refund"].includes(kind)) {
+      p2Fail("Choose a valid payment kind.");
+    }
+    const received = b.received_at ? p2ValidDay(b.received_at) : c.day;
+    const notes = p2Text(b.notes, "notes", { max: 1000 });
+    const reference = p2Reference(b.reference);
+    let eventId = b.event_id ? p2Id(b.event_id, "event") : null;
+    let contractId = b.contract_id ? p2Id(b.contract_id, "contract") : null;
+    let quoteId = b.quote_id ? p2Id(b.quote_id, "quote") : null;
+    let clientName = p2Text(b.client_name, "client name", { max: 160 });
+
+    if (contractId) {
+      const ct = await c.one("SELECT * FROM contracts WHERE id=?", contractId);
+      if (!ct) p2Fail("Contract not found.", 404);
+      if (!eventId) eventId = ct.event_id || null;
+      if (!quoteId) quoteId = ct.quote_id || null;
+      if (!clientName) clientName = ct.client_name || "";
+    }
+    if (eventId && !clientName) {
+      const ev = await c.one("SELECT client,title FROM events WHERE id=?", eventId);
+      if (!ev) p2Fail("Event not found.", 404);
+      clientName = ev.client || ev.title || "";
+    }
+
+    const allocs = Array.isArray(b.allocations) ? b.allocations : (b.schedule_id ? [{ schedule_id: b.schedule_id, amount_cents: amt }] : []);
+    let allocSum = 0;
+    const parsedAllocs = [];
+    for (const a of allocs) {
+      const sid = p2Id(a?.schedule_id, "installment");
+      const aAmt = p2Money(a || {}, "amount", { label: "allocation amount", min: 1 });
+      const sched = await c.one("SELECT * FROM payment_schedule WHERE id=?", sid);
+      if (!sched) p2Fail("Installment not found.", 404);
+      if (!contractId && sched.contract_id) contractId = sched.contract_id;
+      if (!eventId && sched.event_id) eventId = sched.event_id;
+      allocSum += aAmt;
+      parsedAllocs.push({ schedule_id: sid, amount_cents: aAmt });
+    }
+    if (allocSum > amt) p2Fail("Allocations cannot exceed the payment amount.");
+
+    const id = randomId();
+    const counter = c.sample ? "OR-S" : "OR";
+    const prefix = c.sample ? "MG-OR-S-" : "MG-OR-";
+    // Initialize OR counter from existing payments max if not yet set
+    const maxRow = await c.one(
+      c.sample
+        ? "SELECT receipt_no AS n FROM payments WHERE receipt_no LIKE 'MG-OR-S-%' ORDER BY LENGTH(receipt_no) DESC, receipt_no DESC LIMIT 1"
+        : "SELECT receipt_no AS n FROM payments WHERE receipt_no LIKE 'MG-OR-%' AND receipt_no NOT LIKE 'MG-OR-S-%' ORDER BY LENGTH(receipt_no) DESC, receipt_no DESC LIMIT 1"
+    );
+    const seedVal = (maxRow && maxRow.n ? Number(String(maxRow.n).split("-").pop()) || 0 : 0) + 1;
+    const statements = [
+      c.st(`INSERT INTO pos_counters(id,value,is_sample,created_at,created_by)
+            VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET value=MAX(pos_counters.value+1, excluded.value)`,
+        counter, seedVal, c.sample, c.now, c.user.id),
+      c.st(
+        `INSERT INTO payments(id,receipt_no,or_number,event_id,quote_id,contract_id,client_name,kind,amount,method,received_at,notes,created_at,created_by,is_sample,amount_cents)
+         SELECT ?, ? || CASE WHEN value<10000 THEN printf('%04d',value) ELSE CAST(value AS TEXT) END,
+                ? || CASE WHEN value<10000 THEN printf('%04d',value) ELSE CAST(value AS TEXT) END,
+                ?,?,?,?,?,?,?,?,?,?,?,?,?
+         FROM pos_counters WHERE id=?`,
+        id, prefix, prefix, eventId, quoteId, contractId, clientName, kind, Math.round(amt / 100), method,
+        received, reference ? (notes ? `${notes} (Ref: ${reference})` : `Ref: ${reference}`) : notes,
+        c.now, c.user.id, c.sample, amt, counter
+      ),
+      c.ins("phase2_payment_meta", { id, schedule_id: parsedAllocs[0]?.schedule_id || null, reason: reference || null }),
+      c.ins("pos_ledger", {
+        id: "evpay-" + id, source_type: "event_payment", source_id: id, kind: "payment",
+        shift_id: null, method: P2_METHODS.includes(method) ? method : "bank",
+        amount_cents: kind === "refund" ? -amt : amt, business_date: received
+      })
+    ];
+    for (const a of parsedAllocs) {
+      statements.push(c.ins("phase2_allocations", {
+        id: randomId(), payment_id: id, schedule_id: a.schedule_id, amount_cents: a.amount_cents
+      }));
+    }
+    statements.push(c.audit("event_payment", "payments", id, null, {
+      event_id: eventId, contract_id: contractId, amount_cents: amt, method, kind, allocations: parsedAllocs
+    }));
+    return { id, statements };
+  });
+}
+
+async function p2AllocatePayment(c) {
+  p2Owner(c);
+  return p2Write(c, "event_payment.allocate", async (ctx, id) => {
+    const alloc = await ctx.one("SELECT * FROM phase2_allocations WHERE id=?", id);
+    const sched = alloc ? await ctx.one("SELECT s.*, x.paid_cents, x.status FROM payment_schedule s LEFT JOIN phase2_schedule x ON x.id=s.id WHERE s.id=?", alloc.schedule_id) : null;
+    return { allocation: alloc, installment: sched };
+  }, async () => {
+    const payId = p2Id(c.body.payment_id, "payment");
+    const schedId = p2Id(c.body.schedule_id, "installment");
+    const amt = p2Money(c.body, "amount", { label: "allocation amount", min: 1 });
+    const pay = await c.one("SELECT * FROM payments WHERE id=?", payId);
+    if (!pay || pay.voided_at) p2Fail("Active payment not found.", 404);
+    const sched = await c.one("SELECT * FROM payment_schedule WHERE id=?", schedId);
+    if (!sched) p2Fail("Installment not found.", 404);
+    const id = randomId();
+    return {
+      id,
+      statements: [
+        c.ins("phase2_allocations", { id, payment_id: payId, schedule_id: schedId, amount_cents: amt }),
+        c.audit("payment_allocate", "phase2_allocations", id, null, { payment_id: payId, schedule_id: schedId, amount_cents: amt })
+      ]
+    };
+  });
+}
+
+async function p2VoidEventPayment(c, id) {
+  p2Owner(c);
+  return p2Write(c, "event_payment.void:" + id, async (ctx, key) => {
+    const payment = await ctx.one("SELECT * FROM payments WHERE id=?", key);
+    return { payment };
+  }, async () => {
+    const reason = p2Text(c.body.reason, "void reason", { required: true, max: 500 });
+    const pay = await c.one("SELECT * FROM payments WHERE id=?", id);
+    if (!pay) p2Fail("Payment not found.", 404);
+    if (pay.voided_at) p2Fail("This payment is already voided.", 409, "duplicate_void");
+    return {
+      id,
+      statements: [
+        c.check("duplicate_void", "NOT EXISTS(SELECT 1 FROM payments WHERE id=? AND voided_at IS NULL)", id),
+        c.st("UPDATE payments SET voided_at=?, voided_by=? WHERE id=?", c.now, c.user.id, id),
+        c.st("INSERT OR REPLACE INTO phase2_payment_meta(id,schedule_id,reason,is_sample,created_at,created_by,test_run) VALUES(?,(SELECT schedule_id FROM phase2_payment_meta WHERE id=?),?,?,?,?,?)",
+          id, id, reason, pay.is_sample || c.sample, c.now, c.user.id, c.test),
+        c.audit("event_payment_void", "payments", id, { voided: false, amount_cents: pay.amount_cents }, { voided: true, reason, receipt_no: pay.receipt_no })
+      ]
+    };
+  }, 200);
+}
+
+// --- Stock counts ---
+
+async function p2StockCountSheet(c) {
+  const locId = c.url.searchParams.get("location_id") ? p2Id(c.url.searchParams.get("location_id"), "location") : null;
+  const locations = await c.all(`SELECT id,name,notes FROM stock_locations WHERE ${c.filter()} ORDER BY name`);
+  const clauses = [c.filter()];
+  const args = [];
+  if (locId) { clauses.push("location_id=?"); args.push(locId); }
+  const rows = await c.all(`SELECT id,name,category,unit,qty_on_hand,location_id,unit_cost,is_sample FROM inventory_items WHERE ${clauses.join(" AND ")} ORDER BY category,name`, ...args);
+  const owner = c.user.role === "owner";
+  return p2Ok(c, {
+    locations,
+    items: rows.map(r => ({
+      id: r.id, name: r.name, category: r.category, unit: r.unit,
+      expected_qty: Number(r.qty_on_hand || 0), location_id: r.location_id,
+      ...(owner ? { cost_cents: Number(r.unit_cost || 0) * 100 } : {})
+    }))
+  });
+}
+
+async function p2StockCountView(c, id) {
+  const sc = await c.one(
+    `SELECT sc.*, u.name AS counted_by_name, a.name AS approved_by_name, l.name AS location_name
+     FROM stock_counts sc
+     LEFT JOIN users u ON u.id=sc.counted_by
+     LEFT JOIN users a ON a.id=sc.approved_by
+     LEFT JOIN stock_locations l ON l.id=sc.location_id
+     WHERE sc.id=?`, id);
+  if (!sc || (!c.demo && sc.is_sample)) p2Fail("Stock count not found.", 404);
+  if (c.user.role === "staff" && sc.counted_by !== c.user.id) p2Fail("Stock count not found.", 404);
+  const lines = await c.all("SELECT * FROM stock_count_lines WHERE count_id=? ORDER BY name", id);
+  const owner = c.user.role === "owner";
+  const mappedLines = lines.map(l => ({
+    id: l.id, inventory_item_id: l.inventory_item_id, name: l.name,
+    expected_qty: l.expected_qty, counted_qty: l.counted_qty, variance_qty: l.variance_qty,
+    ...(owner ? { cost_cents: l.cost_cents, cost_impact_cents: l.variance_qty * l.cost_cents } : {})
+  }));
+  return {
+    id: sc.id, location_id: sc.location_id, location_name: sc.location_name || "All locations",
+    status: sc.status, notes: sc.notes, counted_by: sc.counted_by, counted_by_name: sc.counted_by_name,
+    approved_by: sc.approved_by, approved_by_name: sc.approved_by_name,
+    approved_at: sc.approved_at, approved_at_manila: p2Local(sc.approved_at),
+    review_note: sc.review_note, client_order_at: sc.client_order_at,
+    created_at: sc.created_at, created_at_manila: p2Local(sc.created_at),
+    lines: mappedLines,
+    ...(owner ? { cost_impact_cents: p2Sum(mappedLines, l => l.cost_impact_cents) } : {})
+  };
+}
+
+async function p2ListStockCounts(c) {
+  const clauses = [c.filter()];
+  const args = [];
+  if (c.user.role === "staff") { clauses.push("counted_by=?"); args.push(c.user.id); }
+  const rows = await c.all(`SELECT id FROM stock_counts WHERE ${clauses.join(" AND ")} ORDER BY created_at DESC LIMIT 100`, ...args);
+  const counts = [];
+  for (const r of rows) counts.push(await p2StockCountView(c, r.id));
+  return p2Ok(c, { counts });
+}
+
+async function p2SubmitStockCount(c) {
+  await p2Device(c);
+  return p2Write(c, "stock_count.submit", async (ctx, id) => ({ count: await p2StockCountView(ctx, id) }), async () => {
+    const b = c.body;
+    const locId = b.location_id ? p2Id(b.location_id, "location") : null;
+    if (locId && !await c.one("SELECT id FROM stock_locations WHERE id=?", locId)) p2Fail("Location not found.", 404);
+    const notes = p2Text(b.notes, "notes", { max: 1000 });
+    if (!Array.isArray(b.lines) || b.lines.length < 1 || b.lines.length > 200) p2Fail("Add at least one counted item.");
+    const itemIds = b.lines.map(l => p2Id(l?.inventory_item_id, "inventory item"));
+    const items = await c.all("SELECT * FROM inventory_items WHERE id IN (SELECT value FROM json_each(?))", JSON.stringify(itemIds));
+    const id = randomId();
+    const lines = [];
+    const seen = new Set();
+    for (const l of b.lines) {
+      if (seen.has(l.inventory_item_id)) p2Fail("Each item can appear only once in a count sheet.");
+      seen.add(l.inventory_item_id);
+      const item = items.find(i => i.id === l.inventory_item_id);
+      if (!item) p2Fail("Inventory item not found.", 404);
+      const counted = p2Int(l.counted_qty, "counted quantity", 0, 1000000);
+      // Use client snapshot expected_qty when provided (e.g. offline count started before intervening sales), else current ledger qty.
+      const expected = l.expected_qty !== undefined ? p2Int(l.expected_qty, "expected quantity", -1000000, 1000000) : Number(item.qty_on_hand || 0);
+      const variance = counted - expected;
+      lines.push({
+        id: randomId(), count_id: id, inventory_item_id: item.id, name: item.name,
+        expected_qty: expected, counted_qty: counted, variance_qty: variance,
+        cost_cents: Number(item.unit_cost || 0) * 100
+      });
+    }
+    const clientOrderAt = b.offline ? p2Clamp(b.client_created_at, c.now) : c.now;
+    return {
+      id,
+      statements: [
+        c.ins("stock_counts", {
+          id, location_id: locId, status: "submitted", notes, counted_by: c.user.id, client_order_at: clientOrderAt
+        }),
+        c.bulk("stock_count_lines", lines),
+        c.audit("stock_count_submit", "stock_counts", id, null, { location_id: locId, line_count: lines.length })
+      ]
+    };
+  });
+}
+
+async function p2ReviewStockCount(c, id, decision) {
+  p2Manager(c);
+  return p2Write(c, `stock_count.${decision}:${id}`, async (ctx, key) => ({ count: await p2StockCountView(ctx, key) }), async () => {
+    const sc = await c.one("SELECT * FROM stock_counts WHERE id=?", id);
+    if (!sc) p2Fail("Stock count not found.", 404);
+    if (sc.status !== "submitted") p2Fail("This stock count has already been reviewed.", 409, "count_reviewed");
+    const note = p2Text(c.body.review_note || c.body.note, "review note", { max: 500 });
+    const statements = [
+      c.check("count_reviewed", "NOT EXISTS(SELECT 1 FROM stock_counts WHERE id=? AND status='submitted')", id),
+      c.st("UPDATE stock_counts SET status=?, approved_by=?, approved_at=?, review_note=? WHERE id=?",
+        decision === "approve" ? "approved" : "rejected", c.user.id, c.now, note || null, id)
+    ];
+    if (decision === "approve") {
+      const lines = await c.all("SELECT * FROM stock_count_lines WHERE count_id=?", id);
+      for (const l of lines) {
+        if (l.variance_qty === 0) continue;
+        statements.push(c.st(
+          `INSERT INTO inventory_moves(id,item_id,kind,qty,signed_qty,event_id,notes,created_at,created_by,is_sample,location_id)
+           SELECT ?, id, 'adjust', ?, ?, NULL, ?, ?, ?, ?, location_id FROM inventory_items WHERE id=?`,
+          "sc-" + l.id, Math.abs(l.variance_qty), l.variance_qty, `Stock count ${id.slice(0, 8)} adjustment`,
+          c.now, c.user.id, sc.is_sample || c.sample, l.inventory_item_id
+        ));
+        statements.push(c.st(
+          "UPDATE inventory_items SET qty_on_hand=qty_on_hand+?, updated_at=? WHERE id=?",
+          l.variance_qty, c.now, l.inventory_item_id
+        ));
+      }
+    }
+    statements.push(c.audit(`stock_count_${decision}`, "stock_counts", id, { status: "submitted" }, {
+      status: decision === "approve" ? "approved" : "rejected", review_note: note
+    }));
+    return { id, statements };
+  }, 200);
+}
+
+// --- Device revocation & restore (B25) ---
+
+async function p2ListDevices(c) {
+  p2Owner(c);
+  const rows = await c.all(
+    `SELECT d.*,
+            (SELECT COUNT(*) FROM pos_device_sessions ds JOIN sessions s ON s.id=ds.session_id WHERE ds.device_id=d.id) AS active_sessions,
+            (SELECT u.name FROM pos_shifts sh JOIN users u ON u.id=sh.user_id WHERE sh.device_id=d.id AND sh.status='open' LIMIT 1) AS open_shift_cashier
+     FROM pos_devices d WHERE ${c.filter("d")} ORDER BY d.last_seen_at DESC LIMIT 200`);
+  return p2Ok(c, {
+    devices: rows.map(d => ({
+      ...d,
+      last_seen_at_manila: p2Local(d.last_seen_at),
+      revoked_at_manila: p2Local(d.revoked_at),
+      policy: "Queued sales remain locally on a revoked iPad, are rejected by the server while revoked, and can be recovered only after the Owner restores the device and the same user signs in again."
+    }))
+  });
+}
+
+async function p2RevokeDevice(c, id, restore = false) {
+  p2Owner(c);
+  return p2Write(c, `device.${restore ? "restore" : "revoke"}:${id}`, async (ctx, key) => ({
+    device: await ctx.one("SELECT * FROM pos_devices WHERE id=?", key)
+  }), async () => {
+    const dev = await c.one("SELECT * FROM pos_devices WHERE id=?", id);
+    if (!dev) p2Fail("Device not found.", 404);
+    const reason = restore ? p2Text(c.body.reason, "reason", { max: 300 }) : p2Text(c.body.reason, "revocation reason", { required: true, max: 300 });
+    const statements = restore ? [
+      c.st("UPDATE pos_devices SET revoked_at=NULL, revoked_by=NULL, revoke_reason=NULL WHERE id=?", id),
+      c.audit("device_restore", "pos_devices", id, { revoked: Boolean(dev.revoked_at) }, { revoked: false, reason })
+    ] : [
+      c.st("UPDATE pos_devices SET revoked_at=?, revoked_by=?, revoke_reason=? WHERE id=?", c.now, c.user.id, reason, id),
+      c.st("DELETE FROM sessions WHERE id IN (SELECT session_id FROM pos_device_sessions WHERE device_id=?)", id),
+      c.st("DELETE FROM pos_device_sessions WHERE device_id=?", id),
+      c.audit("device_revoke", "pos_devices", id, { revoked: Boolean(dev.revoked_at) }, { revoked: true, reason, pending_count: dev.pending_count })
+    ];
+    return { id, statements };
+  }, 200);
+}
+
+// --- Owner reviews (negative stock, price changes, 31-day offline sales) ---
+
+async function p2ListReviews(c) {
+  p2Owner(c);
+  const status = c.url.searchParams.get("status") || "";
+  const kind = c.url.searchParams.get("kind") || "";
+  const clauses = [c.filter("r")];
+  const args = [];
+  if (status && ["open", "resolved"].includes(status)) { clauses.push("r.status=?"); args.push(status); }
+  if (kind) { clauses.push("r.kind=?"); args.push(kind); }
+  const rows = await c.all(
+    `SELECT r.*, u.name AS user_name, rv.name AS resolved_by_name
+     FROM pos_reviews r
+     LEFT JOIN users u ON u.id=r.user_id
+     LEFT JOIN users rv ON rv.id=r.resolved_by
+     WHERE ${clauses.join(" AND ")} ORDER BY r.created_at DESC LIMIT 200`, ...args);
+  return p2Ok(c, {
+    reviews: rows.map(r => ({
+      ...r,
+      created_at_manila: p2Local(r.created_at),
+      resolved_at_manila: p2Local(r.resolved_at),
+      payload: r.payload_json ? (() => { try { return JSON.parse(r.payload_json); } catch { return null; } })() : null
+    }))
+  });
+}
+
+async function p2ResolveReview(c, id) {
+  p2Owner(c);
+  return p2Write(c, "review.resolve:" + id, async (ctx, key) => ({
+    review: await ctx.one("SELECT * FROM pos_reviews WHERE id=?", key)
+  }), async () => {
+    const rev = await c.one("SELECT * FROM pos_reviews WHERE id=?", id);
+    if (!rev) p2Fail("Review item not found.", 404);
+    if (rev.status !== "open") p2Fail("This item has already been reviewed.", 409, "review_closed");
+    const action = c.body.action || "acknowledge";
+    if (!["acknowledge", "approve_sale", "reject_sale"].includes(action)) p2Fail("Choose acknowledge, approve_sale or reject_sale.");
+    const note = p2Text(c.body.note, "resolution note", { required: true, max: 500 });
+    const statements = [
+      c.check("review_closed", "NOT EXISTS(SELECT 1 FROM pos_reviews WHERE id=? AND status='open')", id)
+    ];
+    if (action === "approve_sale" && rev.kind === "old_offline_sale" && rev.payload_json) {
+      const payload = JSON.parse(rev.payload_json);
+      const seller = await c.one("SELECT id,name,role FROM users WHERE id=?", rev.user_id) || c.user;
+      const shiftId = c.body.shift_id ? p2Id(c.body.shift_id, "shift") : rev.shift_id;
+      const targetShift = await c.one("SELECT * FROM pos_shifts WHERE id=?", shiftId);
+      if (!targetShift || targetShift.status !== "open") p2Fail("Choose an open shift to record this approved offline sale.", 409, "shift_closed");
+      const built = await p2BuildSale(c, {
+        id: rev.entity_id, body: payload, seller, shift_id: targetShift.id, device_id: targetShift.device_id, approved: true, test: rev.test_run
+      });
+      statements.push(...built.statements);
+    }
+    statements.push(c.st(
+      "UPDATE pos_reviews SET status='resolved', resolved_at=?, resolved_by=?, resolution_note=? WHERE id=?",
+      c.now, c.user.id, `${action}: ${note}`, id
+    ));
+    statements.push(c.audit("review_resolve", "pos_reviews", id, { status: "open", kind: rev.kind }, { status: "resolved", action, note }));
+    return { id, statements };
+  }, 200);
+}
+
+// --- Owner reports & exports ---
+
+function p2ReportRange(c) {
+  const from = c.url.searchParams.get("from") ? p2ValidDay(c.url.searchParams.get("from")) : `${c.day.slice(0, 8)}01`;
+  const to = c.url.searchParams.get("to") ? p2ValidDay(c.url.searchParams.get("to")) : c.day;
+  return { from, to };
+}
+
+async function p2SummaryReport(c) {
+  p2Owner(c);
+  const { from, to } = p2ReportRange(c);
+  const sales = await c.all(
+    `SELECT s.*, p.method FROM pos_sales s LEFT JOIN pos_payments p ON p.sale_id=s.id
+     WHERE ${c.filter("s")} AND s.business_date>=? AND s.business_date<=?`, from, to);
+  const active = sales.filter(s => !s.voided_at);
+  const voided = sales.filter(s => Boolean(s.voided_at));
+  const byMethod = Object.fromEntries(P2_METHODS.map(m => [m, { count: 0, net_cents: 0 }]));
+  const byChannel = { event: { count: 0, net_cents: 0, cost_cents: 0 }, expo: { count: 0, net_cents: 0, cost_cents: 0 }, "walk-in": { count: 0, net_cents: 0, cost_cents: 0 } };
+  for (const s of active) {
+    if (byMethod[s.method]) { byMethod[s.method].count++; byMethod[s.method].net_cents += s.total_cents; }
+    if (byChannel[s.channel]) {
+      byChannel[s.channel].count++;
+      byChannel[s.channel].net_cents += s.total_cents;
+      byChannel[s.channel].cost_cents += s.cost_cents;
+    }
+  }
+  const netSales = p2Sum(active, s => s.total_cents);
+  const totalCost = p2Sum(active, s => s.cost_cents);
+  return p2Ok(c, {
+    from, to,
+    totals: {
+      sale_count: active.length,
+      void_count: voided.length,
+      gross_cents: p2Sum(active, s => s.subtotal_cents),
+      discount_cents: p2Sum(active, s => s.discount_cents),
+      voided_cents: p2Sum(voided, s => s.total_cents),
+      net_cents: netSales,
+      cost_cents: totalCost,
+      margin_cents: netSales - totalCost
+    },
+    by_method: byMethod,
+    by_channel: byChannel
+  });
+}
+
+async function p2DiscountsReport(c) {
+  p2Owner(c);
+  const { from, to } = p2ReportRange(c);
+  const rows = await c.all(
+    `SELECT id, receipt_no, business_date, created_at, channel, cashier_name,
+            discount_by, discount_by_name, discount_type, discount_value,
+            discount_reason, subtotal_cents, discount_cents, total_cents, voided_at
+     FROM pos_sales
+     WHERE ${c.filter()} AND discount_cents>0 AND business_date>=? AND business_date<=?
+     ORDER BY created_at DESC LIMIT 500`, from, to);
+  const active = rows.filter(r => !r.voided_at);
+  return p2Ok(c, {
+    from, to,
+    total_discount_cents: p2Sum(active, r => r.discount_cents),
+    count: active.length,
+    discounts: rows.map(r => ({ ...r, created_at_manila: p2Local(r.created_at), voided: Boolean(r.voided_at) }))
+  });
+}
+
+async function p2ReconciliationReport(c) {
+  p2Owner(c);
+  const { from, to } = p2ReportRange(c);
+  const f = c.filter();
+  const salesRows = await c.all(`SELECT id,total_cents,voided_at FROM pos_sales WHERE ${f} AND business_date>=? AND business_date<=?`, from, to);
+  const salesNet = p2Sum(salesRows.filter(s => !s.voided_at), s => s.total_cents);
+  const voidedCount = salesRows.filter(s => s.voided_at).length;
+
+  const payRows = await c.all(
+    `SELECT p.amount_cents, s.voided_at FROM pos_payments p JOIN pos_sales s ON s.id=p.sale_id
+     WHERE ${c.filter("s")} AND s.business_date>=? AND s.business_date<=?`, from, to);
+  const paymentsNet = p2Sum(payRows.filter(p => !p.voided_at), p => p.amount_cents);
+
+  // Ledger entries for POS sales created in the date range
+  const ledgerRows = await c.all(
+    `SELECT l.amount_cents, l.kind, l.method FROM pos_ledger l
+     JOIN pos_sales s ON s.id=l.source_id
+     WHERE l.source_type='pos_sale' AND ${c.filter("s")} AND s.business_date>=? AND s.business_date<=?`, from, to);
+  const ledgerNet = p2Sum(ledgerRows, l => l.amount_cents);
+
+  // Check closed shifts in date range: recorded expected_cents vs opening + cash ledger
+  const shifts = await c.all(
+    `SELECT * FROM pos_shifts WHERE ${f} AND status='closed' AND date(opened_at,'+8 hours')>=? AND date(opened_at,'+8 hours')<=?`, from, to);
+  let shiftDiffCents = 0;
+  for (const sh of shifts) {
+    const cashSum = await c.one("SELECT COALESCE(SUM(amount_cents),0) AS n FROM pos_ledger WHERE shift_id=? AND method='cash'", sh.id);
+    const recomputed = Number(sh.opening_cents) + Number(cashSum?.n || 0);
+    shiftDiffCents += Number(sh.expected_cents) - recomputed;
+  }
+
+  // Check inventory moves for stock-linked POS lines in date range
+  const lineQty = await c.one(
+    `SELECT COALESCE(SUM(CASE WHEN s.voided_at IS NULL THEN -l.qty ELSE 0 END),0) AS net_qty
+     FROM pos_sale_lines l JOIN pos_sales s ON s.id=l.sale_id
+     WHERE l.inventory_item_id IS NOT NULL AND ${c.filter("s")} AND s.business_date>=? AND s.business_date<=?`, from, to);
+  const moveQty = await c.one(
+    `SELECT COALESCE(SUM(m.signed_qty),0) AS net_qty
+     FROM inventory_moves m
+     WHERE m.id IN (
+       SELECT 'p2-'||l.id FROM pos_sale_lines l JOIN pos_sales s ON s.id=l.sale_id WHERE ${c.filter("s")} AND s.business_date>=? AND s.business_date<=?
+       UNION ALL
+       SELECT 'p2v-'||l.id FROM pos_sale_lines l JOIN pos_sales s ON s.id=l.sale_id WHERE ${c.filter("s")} AND s.business_date>=? AND s.business_date<=?
+     )`, from, to, from, to);
+  const invDiffQty = Number(lineQty?.net_qty || 0) - Number(moveQty?.net_qty || 0);
+
+  // Check event payment allocations do not exceed schedule paid_cents
+  const allocDiff = await c.one(
+    `SELECT COALESCE(SUM(ABS(x.paid_cents - COALESCE((
+       SELECT SUM(a.amount_cents) FROM phase2_allocations a JOIN payments p ON p.id=a.payment_id
+       WHERE a.schedule_id=x.id AND p.voided_at IS NULL),0))),0) AS diff
+     FROM phase2_schedule x WHERE ${c.filter("x")}`);
+
+  const differences = [
+    { check: "sales_vs_payments", expected_cents: salesNet, actual_cents: paymentsNet, diff_cents: salesNet - paymentsNet },
+    { check: "sales_vs_ledger", expected_cents: salesNet, actual_cents: ledgerNet, diff_cents: salesNet - ledgerNet },
+    { check: "closed_shifts_cash", expected_cents: 0, actual_cents: shiftDiffCents, diff_cents: shiftDiffCents },
+    { check: "inventory_moves_qty", expected_qty: Number(lineQty?.net_qty || 0), actual_qty: Number(moveQty?.net_qty || 0), diff_qty: invDiffQty },
+    { check: "schedule_allocations", expected_cents: 0, actual_cents: Number(allocDiff?.diff || 0), diff_cents: Number(allocDiff?.diff || 0) }
+  ];
+  const balanced = differences.every(d => (d.diff_cents || 0) === 0 && (d.diff_qty || 0) === 0);
+  return p2Ok(c, {
+    from, to, balanced,
+    summary: { sales_net_cents: salesNet, payments_net_cents: paymentsNet, ledger_net_cents: ledgerNet, voided_count: voidedCount, closed_shifts: shifts.length },
+    differences
+  });
+}
+
+async function p2ExportReport(c) {
+  p2Owner(c);
+  const report = c.url.searchParams.get("report") || "sales";
+  const format = c.url.searchParams.get("format") === "xlsx" ? "xlsx" : "csv";
+  const { from, to } = p2ReportRange(c);
+  let rows = [], columns = [];
+  if (report === "sales") {
+    const raw = await c.all(
+      `SELECT s.receipt_no, s.business_date, s.channel, s.cashier_name, p.method,
+              s.subtotal_cents, s.discount_cents, s.total_cents, s.cost_cents, s.voided_at, s.void_reason
+       FROM pos_sales s LEFT JOIN pos_payments p ON p.sale_id=s.id
+       WHERE ${c.filter("s")} AND s.business_date>=? AND s.business_date<=? ORDER BY s.created_at`, from, to);
+    rows = raw.map(r => ({
+      receipt_no: r.receipt_no, date: r.business_date, channel: r.channel, cashier: r.cashier_name, method: r.method,
+      subtotal: (r.subtotal_cents / 100).toFixed(2), discount: (r.discount_cents / 100).toFixed(2),
+      total: (r.total_cents / 100).toFixed(2), cost: (r.cost_cents / 100).toFixed(2),
+      status: r.voided_at ? "Voided" : "Completed", void_reason: r.void_reason || ""
+    }));
+    columns = [
+      { key: "receipt_no", label: "Sales slip" }, { key: "date", label: "Date (Manila)" }, { key: "channel", label: "Channel" },
+      { key: "cashier", label: "Cashier" }, { key: "method", label: "Method" }, { key: "subtotal", label: "Subtotal (PHP)" },
+      { key: "discount", label: "Discount (PHP)" }, { key: "total", label: "Total (PHP)" }, { key: "cost", label: "Cost (PHP)" },
+      { key: "status", label: "Status" }, { key: "void_reason", label: "Void reason" }
+    ];
+  } else if (report === "discounts") {
+    const raw = await c.all(
+      `SELECT receipt_no, business_date, discount_by_name, discount_reason, subtotal_cents, discount_cents, total_cents, voided_at
+       FROM pos_sales WHERE ${c.filter()} AND discount_cents>0 AND business_date>=? AND business_date<=? ORDER BY created_at`, from, to);
+    rows = raw.map(r => ({
+      receipt_no: r.receipt_no, date: r.business_date, given_by: r.discount_by_name, reason: r.discount_reason,
+      subtotal: (r.subtotal_cents / 100).toFixed(2), discount: (r.discount_cents / 100).toFixed(2),
+      total: (r.total_cents / 100).toFixed(2), status: r.voided_at ? "Voided" : "Completed"
+    }));
+    columns = [
+      { key: "receipt_no", label: "Sales slip" }, { key: "date", label: "Date (Manila)" }, { key: "given_by", label: "Given by" },
+      { key: "reason", label: "Reason" }, { key: "subtotal", label: "Subtotal (PHP)" }, { key: "discount", label: "Discount (PHP)" },
+      { key: "total", label: "Total (PHP)" }, { key: "status", label: "Status" }
+    ];
+  } else if (report === "reconciliation") {
+    const rec = await (await p2ReconciliationReport(c)).json();
+    rows = rec.differences.map(d => ({
+      check: d.check,
+      expected: d.expected_cents !== undefined ? (d.expected_cents / 100).toFixed(2) : String(d.expected_qty),
+      actual: d.actual_cents !== undefined ? (d.actual_cents / 100).toFixed(2) : String(d.actual_qty),
+      difference: d.diff_cents !== undefined ? (d.diff_cents / 100).toFixed(2) : String(d.diff_qty)
+    }));
+    columns = [
+      { key: "check", label: "Check" }, { key: "expected", label: "Expected" },
+      { key: "actual", label: "Actual" }, { key: "difference", label: "Difference" }
+    ];
+  } else {
+    p2Fail("Choose sales, discounts or reconciliation.");
+  }
+  await c.audit("report_export", "pos_reports", report, null, { format, from, to, rows: rows.length }).run();
+  if (format === "xlsx") {
+    return fileResponse(toXlsx(rows, columns, `pos_${report}`), `pos-${report}-${from}-to-${to}.xlsx`, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", c.request);
+  }
+  return fileResponse(toCsv(rows, columns), `pos-${report}-${from}-to-${to}.csv`, "text/csv; charset=utf-8", c.request);
+}
+
 export async function handlePhase2(request, env, user, url) {
   const path = url.pathname;
   const method = request.method;
@@ -899,6 +1624,52 @@ export async function handlePhase2(request, env, user, url) {
     }
     if (parts[0] === "api" && parts[1] === "pos" && parts[2] === "sales" && parts[3] && parts[4] === "void-request" && method === "POST") {
       return await p2RequestVoid(c, p2Id(parts[3], "sale"));
+    }
+
+
+    // Devices (Owner revocation / restore)
+    if (path === "/api/pos/devices" && method === "GET") return await p2ListDevices(c);
+    if (parts[0] === "api" && parts[1] === "pos" && parts[2] === "devices" && parts[3] && parts[4] === "revoke" && method === "POST") {
+      return await p2RevokeDevice(c, p2Id(parts[3], "device"), false);
+    }
+    if (parts[0] === "api" && parts[1] === "pos" && parts[2] === "devices" && parts[3] && parts[4] === "restore" && method === "POST") {
+      return await p2RevokeDevice(c, p2Id(parts[3], "device"), true);
+    }
+
+    // Owner reviews (negative stock, price changes, old offline sales)
+    if (path === "/api/pos/reviews" && method === "GET") return await p2ListReviews(c);
+    if (parts[0] === "api" && parts[1] === "pos" && parts[2] === "reviews" && parts[3] && parts[4] === "resolve" && method === "POST") {
+      return await p2ResolveReview(c, p2Id(parts[3], "review"));
+    }
+
+    // Owner POS reports & exports
+    if (path === "/api/pos/reports/summary" && method === "GET") return await p2SummaryReport(c);
+    if (path === "/api/pos/reports/discounts" && method === "GET") return await p2DiscountsReport(c);
+    if (path === "/api/pos/reports/reconciliation" && method === "GET") return await p2ReconciliationReport(c);
+    if (path === "/api/pos/reports/export" && method === "GET") return await p2ExportReport(c);
+
+    // Event payment schedules & allocations
+    if (path === "/api/payment-schedules" && method === "GET") return await p2ListSchedules(c);
+    if (path === "/api/payment-schedules" && method === "POST") return await p2CreateSchedule(c);
+    if (path === "/api/payment-schedules/overdue" && method === "GET") return await p2OverdueSchedules(c);
+    if (path === "/api/payment-schedules/payments" && method === "POST") return await p2RecordEventPayment(c);
+    if (path === "/api/payment-schedules/allocations" && method === "POST") return await p2AllocatePayment(c);
+    if (parts[0] === "api" && parts[1] === "payment-schedules" && parts[2] === "payments" && parts[3] && parts[4] === "void" && method === "POST") {
+      return await p2VoidEventPayment(c, p2Id(parts[3], "payment"));
+    }
+
+    // Stock counts
+    if (path === "/api/stock-counts/sheet" && method === "GET") return await p2StockCountSheet(c);
+    if (path === "/api/stock-counts" && method === "GET") return await p2ListStockCounts(c);
+    if (path === "/api/stock-counts" && method === "POST") return await p2SubmitStockCount(c);
+    if (parts[0] === "api" && parts[1] === "stock-counts" && parts[2] && parts.length === 3 && method === "GET") {
+      return p2Ok(c, { count: await p2StockCountView(c, p2Id(parts[2], "stock count")) });
+    }
+    if (parts[0] === "api" && parts[1] === "stock-counts" && parts[2] && parts[3] === "approve" && method === "POST") {
+      return await p2ReviewStockCount(c, p2Id(parts[2], "stock count"), "approve");
+    }
+    if (parts[0] === "api" && parts[1] === "stock-counts" && parts[2] && parts[3] === "reject" && method === "POST") {
+      return await p2ReviewStockCount(c, p2Id(parts[2], "stock count"), "reject");
     }
 
     return json({ error: "Not found." }, 404, request);
