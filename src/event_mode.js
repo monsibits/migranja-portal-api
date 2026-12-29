@@ -189,22 +189,28 @@ function storedChangeTime(row) {
   return row.updated_at;
 }
 
-// Client change time, clamped so a clock that is ahead cannot win forever.
+const MAX_SYNC_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+
+// Client change time, never later than the server receipt time.
+// Stale timestamps keep their original value so the change can be skipped and audited.
 function clientChangedAt(payload, op) {
   const now = Date.now();
   const raw = (payload && (payload.changed_at || payload.client_changed_at)) || (op && op.created_at) || (payload && (payload.done_at || payload.arrived_at)) || null;
   let t = raw ? Date.parse(raw) : NaN;
   if (!Number.isFinite(t)) t = now;
-  if (t > now + 2 * 60 * 1000) t = now;
-  if (t < now - 30 * 24 * 60 * 60 * 1000) t = now;
+  if (t > now) t = now;
   return new Date(t).toISOString();
 }
 
 function isOlderThanStored(incoming, stored) {
-  if (!stored) return false;
   const a = Date.parse(incoming);
-  const b = Date.parse(stored);
+  // Changes older than 30 days never overwrite anything, even an untouched row.
+  if (Number.isFinite(a) && a < Date.now() - MAX_SYNC_AGE_MS) return true;
+  if (!stored) return false;
+  let b = Date.parse(stored);
   if (!Number.isFinite(a) || !Number.isFinite(b)) return false;
+  // Older server versions could store a time slightly ahead of the server clock.
+  if (b > Date.now()) b = Date.now();
   return a < b;
 }
 
@@ -217,62 +223,112 @@ function bytesToBase64(bytes) {
   return btoa(bin);
 }
 
+function concatPhotoParts(parts) {
+  const total = parts.reduce((n, p) => n + p.length, 0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const p of parts) {
+    out.set(p, offset);
+    offset += p.length;
+  }
+  return out;
+}
+
+function invalidPhoto() {
+  throw new Error("Invalid or incomplete image.");
+}
+
 function stripJpegMetadata(bytes) {
-  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return bytes;
-  const out = [0xff, 0xd8];
+  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) invalidPhoto();
+  const parts = [bytes.subarray(0, 2)];
   let i = 2;
   while (i < bytes.length) {
-    if (bytes[i] !== 0xff) { out.push(...bytes.subarray(i)); break; }
-    let marker = bytes[i + 1];
-    while (marker === 0xff && i + 2 < bytes.length) { i += 1; marker = bytes[i + 1]; }
-    if (marker === 0xda) { out.push(...bytes.subarray(i)); break; } // start of scan: copy the rest
-    if (marker === 0xd9) { out.push(0xff, 0xd9); break; }
-    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) { out.push(0xff, marker); i += 2; continue; }
+    if (bytes[i] !== 0xff) invalidPhoto();
+    const start = i;
+    while (i + 1 < bytes.length && bytes[i + 1] === 0xff) i += 1;
+    if (i + 1 >= bytes.length) invalidPhoto();
+    const marker = bytes[i + 1];
+    if (marker === 0xd9) {
+      parts.push(bytes.subarray(i, i + 2));
+      // Drop anything after the end of the image, such as an embedded secondary photo.
+      return concatPhotoParts(parts);
+    }
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+      parts.push(bytes.subarray(i, i + 2));
+      i += 2;
+      continue;
+    }
+    if (marker === 0x00 || marker === 0xd8 || i + 3 >= bytes.length) invalidPhoto();
     const len = (bytes[i + 2] << 8) | bytes[i + 3];
-    if (len < 2) { out.push(...bytes.subarray(i)); break; }
-    const isMetadata = (marker >= 0xe1 && marker <= 0xef) || marker === 0xfe; // APP1-APP15 (EXIF, XMP, IPTC) and comments; keep APP0 JFIF
-    if (!isMetadata) out.push(...bytes.subarray(i, i + 2 + len));
-    i += 2 + len;
+    const end = i + 2 + len;
+    if (len < 2 || end > bytes.length) invalidPhoto();
+    // APP1-APP15 (EXIF, GPS, XMP, IPTC, ICC) and comments. Keep only a standard JFIF APP0.
+    let metadata = (marker >= 0xe1 && marker <= 0xef) || marker === 0xfe;
+    if (marker === 0xe0) {
+      const head = String.fromCharCode(...bytes.subarray(i + 4, Math.min(end, i + 9)));
+      if (head !== "JFIF\0") metadata = true;
+    }
+    if (!metadata) parts.push(bytes.subarray(start, end));
+    i = end;
+    if (marker === 0xda) {
+      // Copy entropy-coded scan data, then continue parsing following scans and segments.
+      const scanStart = i;
+      while (i < bytes.length) {
+        if (bytes[i] === 0xff) {
+          if (i + 1 >= bytes.length) invalidPhoto();
+          const next = bytes[i + 1];
+          if (next === 0x00 || (next >= 0xd0 && next <= 0xd7)) {
+            i += 2;
+            continue;
+          }
+          break;
+        }
+        i += 1;
+      }
+      parts.push(bytes.subarray(scanStart, i));
+    }
   }
-  return new Uint8Array(out);
+  return invalidPhoto();
 }
 
 function stripPngMetadata(bytes) {
   const sig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-  if (bytes.length < 8 || sig.some((b, i) => bytes[i] !== b)) return bytes;
+  if (bytes.length < 8 || sig.some((b, i) => bytes[i] !== b)) invalidPhoto();
   const drop = new Set(["eXIf", "tEXt", "zTXt", "iTXt", "tIME"]);
   const parts = [bytes.subarray(0, 8)];
   let i = 8;
-  while (i + 8 <= bytes.length) {
+  while (i + 12 <= bytes.length) {
     const len = ((bytes[i] << 24) | (bytes[i + 1] << 16) | (bytes[i + 2] << 8) | bytes[i + 3]) >>> 0;
     const type = String.fromCharCode(bytes[i + 4], bytes[i + 5], bytes[i + 6], bytes[i + 7]);
     const end = i + 12 + len;
-    if (end > bytes.length) { parts.push(bytes.subarray(i)); break; }
+    if (end > bytes.length) invalidPhoto();
     if (!drop.has(type)) parts.push(bytes.subarray(i, end));
     i = end;
-    if (type === "IEND") break;
+    if (type === "IEND") return concatPhotoParts(parts);
   }
-  const total = parts.reduce((n, p) => n + p.length, 0);
-  const out = new Uint8Array(total);
-  let o = 0;
-  for (const p of parts) { out.set(p, o); o += p.length; }
-  return out;
+  return invalidPhoto();
 }
 
 function stripWebpMetadata(bytes) {
-  if (bytes.length < 12) return bytes;
+  if (bytes.length < 12) invalidPhoto();
   const fourcc = (o) => String.fromCharCode(bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]);
-  const parts = [bytes.subarray(0, 12)];
+  if (fourcc(0) !== "RIFF" || fourcc(8) !== "WEBP") invalidPhoto();
+  const read32 = (o) => (bytes[o] | (bytes[o + 1] << 8) | (bytes[o + 2] << 16) | (bytes[o + 3] << 24)) >>> 0;
+  const limit = read32(4) + 8;
+  if (limit < 12 || limit > bytes.length) invalidPhoto();
+  const parts = [bytes.slice(0, 12)];
   let i = 12;
-  let changed = false;
-  while (i + 8 <= bytes.length) {
+  while (i < limit) {
+    if (i + 8 > limit) invalidPhoto();
     const type = fourcc(i);
-    const len = (bytes[i + 4] | (bytes[i + 5] << 8) | (bytes[i + 6] << 16) | (bytes[i + 7] << 24)) >>> 0;
-    const padded = len + (len & 1);
-    const end = Math.min(bytes.length, i + 8 + padded);
+    const len = read32(i + 4);
+    const dataEnd = i + 8 + len;
+    if (dataEnd > limit) invalidPhoto();
+    const end = Math.min(limit, dataEnd + (len & 1));
     if (type === "EXIF" || type === "XMP ") {
-      changed = true;
-    } else if (type === "VP8X" && len >= 1) {
+      // Omit metadata chunks.
+    } else if (type === "VP8X") {
+      if (len < 1) invalidPhoto();
       const chunk = bytes.slice(i, end);
       chunk[8] = chunk[8] & ~0x08 & ~0x04; // clear EXIF and XMP flags
       parts.push(chunk);
@@ -281,23 +337,17 @@ function stripWebpMetadata(bytes) {
     }
     i = end;
   }
-  if (!changed) return bytes;
-  const total = parts.reduce((n, p) => n + p.length, 0);
-  const out = new Uint8Array(total);
-  let o = 0;
-  for (const p of parts) { out.set(p, o); o += p.length; }
-  const riff = total - 8;
-  out[4] = riff & 0xff; out[5] = (riff >> 8) & 0xff; out[6] = (riff >> 16) & 0xff; out[7] = (riff >> 24) & 0xff;
+  const out = concatPhotoParts(parts);
+  const riff = out.length - 8;
+  out[4] = riff & 0xff; out[5] = (riff >> 8) & 0xff; out[6] = (riff >> 16) & 0xff; out[7] = (riff >>> 24) & 0xff;
   return out;
 }
 
 function stripPhotoMetadata(mime, bytes) {
-  try {
-    if (mime === "image/jpeg") return stripJpegMetadata(bytes);
-    if (mime === "image/png") return stripPngMetadata(bytes);
-    if (mime === "image/webp") return stripWebpMetadata(bytes);
-  } catch {}
-  return bytes;
+  if (mime === "image/jpeg") return stripJpegMetadata(bytes);
+  if (mime === "image/png") return stripPngMetadata(bytes);
+  if (mime === "image/webp") return stripWebpMetadata(bytes);
+  throw new Error("Unsupported image type.");
 }
 
 async function upsertDevice(env, user, payload, request) {
@@ -793,8 +843,13 @@ async function createAttachmentOp(env, user, request, payload, deviceId) {
   }
   const attachmentEvent = eventId ? await findEventModeEvent(env, eventId) : null;
   if (eventId && !attachmentEvent) return { error: "Event not found.", status: 404 };
-  const cleanBytes = stripPhotoMetadata(mime, decoded.bytes);
-  const cleanB64 = cleanBytes === decoded.bytes ? decoded.clean : bytesToBase64(cleanBytes);
+  let cleanBytes;
+  try {
+    cleanBytes = stripPhotoMetadata(mime, decoded.bytes);
+  } catch {
+    return { error: "This photo could not be processed to remove metadata. Choose another photo or save it again, then upload it.", status: 400 };
+  }
+  const cleanB64 = bytesToBase64(cleanBytes);
   decoded = { bytes: cleanBytes, clean: cleanB64 };
   const baseAtt = { id, filename, mime, is_sample: sample };
   const stored = await savePhotoBlob(env, baseAtt, decoded.bytes, decoded.clean);

@@ -1,4 +1,4 @@
--- SAMPLE Event Mode seed for preview (today 2026-12-29 & tomorrow 2026-12-30, plus templates).
+-- SAMPLE Event Mode seed for preview (today and tomorrow in Asia/Manila, plus templates).
 -- Safe to run once; uses INSERT OR IGNORE.
 
 INSERT OR IGNORE INTO clients (id, name, contact, email, company, notes, created_at, created_by, is_sample) VALUES
@@ -6,8 +6,8 @@ INSERT OR IGNORE INTO clients (id, name, contact, email, company, notes, created
   ('cli-em-tomorrow', 'SAMPLE · Villa Clara Year-End Dinner', '0917-555-0192', 'villaclara@sample.invalid', 'Villa Clara Holdings', 'Event Mode tomorrow sample client', '2026-12-02T00:00:00.000Z', '8a6c2d41-1b7e-4c3a-9f11-0d4e8a7b2150', 1);
 
 INSERT OR IGNORE INTO events (id, date, client, title, type, package, pax, venue, status, fee, deposit, contract_total, client_id, coordinator_id, created_at, created_by, is_sample) VALUES
-  ('evt-em-today', '2026-12-29', 'SAMPLE · Mendoza-Reyes Wedding', 'SAMPLE · Mendoza-Reyes Garden Reception', 'Wedding', 'SAMPLE · Garden wedding', 120, 'Amore Garden', 'Confirmed', 197000, 100000, 197000, 'cli-em-today', '8a6c2d41-1b7e-4c3a-9f11-0d4e8a7b2150', '2026-12-01T00:00:00.000Z', '8a6c2d41-1b7e-4c3a-9f11-0d4e8a7b2150', 1),
-  ('evt-em-tomorrow', '2026-12-30', 'SAMPLE · Villa Clara Year-End Dinner', 'SAMPLE · Villa Clara Thanksgiving Dinner', 'Corporate', 'SAMPLE · Corporate lunch', 85, 'Ballroom', 'Confirmed', 123750, 60000, 123750, 'cli-em-tomorrow', '8a6c2d41-1b7e-4c3a-9f11-0d4e8a7b2150', '2026-12-02T00:00:00.000Z', '8a6c2d41-1b7e-4c3a-9f11-0d4e8a7b2150', 1);
+  ('evt-em-today', date('now', '+8 hours'), 'SAMPLE · Mendoza-Reyes Wedding', 'SAMPLE · Mendoza-Reyes Garden Reception', 'Wedding', 'SAMPLE · Garden wedding', 120, 'Amore Garden', 'Confirmed', 197000, 100000, 197000, 'cli-em-today', '8a6c2d41-1b7e-4c3a-9f11-0d4e8a7b2150', '2026-12-01T00:00:00.000Z', '8a6c2d41-1b7e-4c3a-9f11-0d4e8a7b2150', 1),
+  ('evt-em-tomorrow', date('now', '+8 hours', '+1 day'), 'SAMPLE · Villa Clara Year-End Dinner', 'SAMPLE · Villa Clara Thanksgiving Dinner', 'Corporate', 'SAMPLE · Corporate lunch', 85, 'Ballroom', 'Confirmed', 123750, 60000, 123750, 'cli-em-tomorrow', '8a6c2d41-1b7e-4c3a-9f11-0d4e8a7b2150', '2026-12-02T00:00:00.000Z', '8a6c2d41-1b7e-4c3a-9f11-0d4e8a7b2150', 1);
 
 INSERT OR IGNORE INTO event_details (event_id, headcount, menu, setup, timeline, notes, coordinator_id, is_sample, created_at, created_by) VALUES
   ('evt-em-today', 120, 'Garden buffet: roast beef, herb chicken, pasta, salad bar, dessert station', '12 round tables of 10, string lights on, whiteTiffany chairs, cake table by fountain. Suppliers: Bloom & Stem Florals, SoundCraft Lights & Audio, Golden Spoon Catering.', '13:00 | Supplier ingress & florist setup | Operations
@@ -51,3 +51,7 @@ INSERT OR IGNORE INTO event_arrivals (id, event_id, kind, name, expected_at, not
   ('arr-em-2', 'evt-em-today', 'supplier', 'SAMPLE · SoundCraft Lights & Audio', '13:30', 'Stage audio & string lights', '2026-12-29T01:00:00.000Z', '8a6c2d41-1b7e-4c3a-9f11-0d4e8a7b2150', 1),
   ('arr-em-3', 'evt-em-today', 'coordinator', 'SAMPLE · Bea Cruz (On-the-day Coord)', '14:00', 'Lead event coordinator', '2026-12-29T01:00:00.000Z', '8a6c2d41-1b7e-4c3a-9f11-0d4e8a7b2150', 1),
   ('arr-em-4', 'evt-em-tomorrow', 'supplier', 'SAMPLE · SoundCraft Lights & Audio', '14:00', 'Ballroom AV & projector', '2026-12-29T01:00:00.000Z', '8a6c2d41-1b7e-4c3a-9f11-0d4e8a7b2150', 1);
+
+-- Move existing Event Mode sample events to the current day without touching their child records.
+UPDATE events SET date = date('now', '+8 hours') WHERE id = 'evt-em-today' AND is_sample = 1;
+UPDATE events SET date = date('now', '+8 hours', '+1 day') WHERE id = 'evt-em-tomorrow' AND is_sample = 1;
