@@ -236,15 +236,17 @@ try {
   await test("R2-1-401", "Offline reopen goes to sign-in if the session was revoked before reconnecting", async () => {
     const { ctx, page, errors } = await signedIn();
     try {
-      const token = await page.evaluate(() => localStorage.getItem("mg_portal_session"));
+      const token = await page.evaluate(() => JSON.parse(localStorage.getItem("mg_portal_session") || "null")?.token);
       assert.ok(token);
       await ctx.setOffline(true);
       await page.close();
       const p = await ctx.newPage();
       await p.goto(PORTAL, { waitUntil: "domcontentloaded" });
       await p.waitForSelector("#app-screen:not([hidden])", { timeout: 20000 });
+      await p.waitForSelector("[data-offline-view]", { timeout: 20000 });
       const out = await req("/api/auth/logout", { method: "POST", token, body: {} });
       assert.equal(out.status, 200, out.text);
+      assert.equal((await req("/api/auth/me", { token })).status, 401, "session was not revoked");
       await ctx.setOffline(false);
       await p.waitForSelector("#login-screen:not([hidden]) input[name=\"email\"]", { timeout: 20000 });
       const state = await p.evaluate(() => ({
