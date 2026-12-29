@@ -261,8 +261,8 @@ try {
     await cdp.eval(`navigator.serviceWorker.ready.then(() => true)`);
     const state = await cdp.waitFor(`(async () => {
       const names = await caches.keys();
-      if (!names.includes("mg-portal-shell-v2-p5")) return false;
-      const cache = await caches.open("mg-portal-shell-v2-p5");
+      if (!names.includes("mg-portal-shell-v2-p6")) return false;
+      const cache = await caches.open("mg-portal-shell-v2-p6");
       const offline = await cache.match("/portal/offline");
       const home = await cache.match("/portal/");
       if (!offline || !home) return false;
