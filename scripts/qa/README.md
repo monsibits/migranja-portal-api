@@ -11,3 +11,11 @@ These tests only target the Mi Granja preview and create dedicated sample events
 Run from the repository root, for example `node scripts/qa/phase1-api-tests.mjs`.
 Store preview test logins in the gitignored `.sample-staff-preview` file at the repository root, or set `PREVIEW_CREDENTIALS_FILE`. Do not commit credentials.
 The round 1B browser tests need Playwright (`PLAYWRIGHT_MODULE` can point to an installed module).
+
+## Test target
+
+All tests, including `scripts/smoke.mjs` and `scripts/ui-smoke.mjs`, default to the preview site and API.
+Running the smoke tests against live requires both `--target=live` and `CONFIRM_LIVE_TESTS=yes`.
+`PORTAL_API_URL` and `PORTAL_URL` must match the selected target; mismatched overrides are rejected.
+The Phase 1 tests in this directory only run against preview.
+Preview smoke tests read `.sample-staff-preview`; live smoke tests read `.sample-staff` unless a separate credential file is specified.

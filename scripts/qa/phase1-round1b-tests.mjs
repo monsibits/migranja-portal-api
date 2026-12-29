@@ -1,4 +1,6 @@
 // QA round 1 part B regression checks (F7-F18 plus the two extra items). Preview only.
+import target, { browserArgs, requirePreview } from "../test-target.mjs";
+requirePreview("phase1-round1b-tests.mjs");
 import fs from "node:fs";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
@@ -9,8 +11,8 @@ const PREVIEW_CREDENTIALS = process.env.PREVIEW_CREDENTIALS_FILE || ((await impo
   ? new URL("../../.sample-staff-preview", import.meta.url)
   : "/workspace/migranja-portal-api/.sample-staff-preview");
 
-const API = "https://migranja-portal-preview.migranja-events.workers.dev";
-const SITE = "https://migranja-preview.pages.dev";
+const API = target.api;
+const SITE = target.site;
 const PORTAL = SITE + "/portal/";
 const BROWSER_TRACE = process.env.BROWSER_TRACE_FILE || "";
 let EV = "";
@@ -191,7 +193,7 @@ await test("INC-PHOTO", "Photo queued for an offline-created incident attaches t
 });
 
 // ---------------- Browser checks ----------------
-const browser = await chromium.launch({ executablePath: "/usr/bin/google-chrome", headless: true });
+const browser = await chromium.launch({ executablePath: "/usr/bin/google-chrome", headless: true, args: browserArgs });
 async function newCtx(opts = {}) {
   const ctx = await browser.newContext({ viewport: { width: 820, height: 1180 }, hasTouch: true, serviceWorkers: "allow", ...opts });
   const trace = [];

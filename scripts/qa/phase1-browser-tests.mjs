@@ -1,3 +1,5 @@
+import target, { browserArgs, requirePreview } from "../test-target.mjs";
+requirePreview("phase1-browser-tests.mjs");
 import fs from "node:fs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -7,7 +9,7 @@ const PREVIEW_CREDENTIALS = process.env.PREVIEW_CREDENTIALS_FILE || ((await impo
   ? new URL("../../.sample-staff-preview", import.meta.url)
   : "/workspace/migranja-portal-api/.sample-staff-preview");
 
-const PORTAL_URL = "https://migranja-preview.pages.dev/portal/";
+const PORTAL_URL = target.portal;
 
 // Parse preview test credentials without ever printing them
 const creds = {};
@@ -28,7 +30,7 @@ const chrome = spawn("/usr/bin/google-chrome", [
   "--disable-dev-shm-usage",
   `--remote-debugging-port=${port}`,
   `--user-data-dir=${userDataDir}`,
-  "about:blank"
+  ...browserArgs, "about:blank"
 ], { stdio: "ignore" });
 
 async function waitForCdp() {
@@ -66,7 +68,7 @@ class CDP {
         else resolve(msg.result);
       } else if (process.env.BROWSER_TRACE_FILE && msg.method === "Network.requestWillBeSent") {
         const r = msg.params.request;
-        if (r.method !== "GET" && r.method !== "OPTIONS" && r.url.startsWith("https://migranja-portal-preview.migranja-events.workers.dev/")) {
+        if (r.method !== "GET" && r.method !== "OPTIONS" && r.url.startsWith(`${target.api}/`)) {
           let body = null;
           try { body = JSON.parse(r.postData || "null"); } catch {}
           const path = new URL(r.url).pathname;
@@ -74,7 +76,7 @@ class CDP {
         }
       } else if (process.env.BROWSER_TRACE_FILE && msg.method === "Network.responseReceived") {
         const r = msg.params.response;
-        if (r.url === "https://migranja-portal-preview.migranja-events.workers.dev/api/auth/login" && r.status === 200) {
+        if (r.url === `${target.api}/api/auth/login` && r.status === 200) {
           const id = msg.params.requestId;
           setTimeout(async () => {
             try {

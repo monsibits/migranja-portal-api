@@ -1,4 +1,6 @@
 // Preview-only fixtures. Dedicated events keep automated tests away from manual QA data.
+import target, { browserArgs, requirePreview } from "../test-target.mjs";
+requirePreview("preview-fixtures.mjs");
 import fs from "node:fs";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
@@ -6,7 +8,7 @@ const PREVIEW_CREDENTIALS = process.env.PREVIEW_CREDENTIALS_FILE || ((await impo
   ? new URL("../../.sample-staff-preview", import.meta.url)
   : "/workspace/migranja-portal-api/.sample-staff-preview");
 
-const API = "https://migranja-portal-preview.migranja-events.workers.dev";
+const API = target.api;
 export const FIXTURE_PREFIX = "SAMPLE · Automated regression";
 
 function credentials() {
@@ -38,7 +40,7 @@ export async function getPreviewFixtures({ fresh = false, withRunSheet = false }
   if (cache && !fresh) return cache;
   const email = "qa-owner@sample.invalid";
   const call = async (path, { method = "GET", token, body } = {}) => {
-    const headers = { Origin: "https://migranja-preview.pages.dev" };
+    const headers = { Origin: target.site };
     if (body !== undefined) headers["Content-Type"] = "application/json";
     if (token) headers.Authorization = `Bearer ${token}`;
     const r = await fetch(API + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });

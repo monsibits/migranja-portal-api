@@ -1,10 +1,11 @@
 /**
- * Headless check against the LIVE portal after Pages has finished deploying.
+ * Headless check against the preview portal after Pages has finished deploying.
  * Confirms the served JS matches the site commit, then:
  *   1) a cold load shows the login form with zero pageerror / console errors
  *   2) every route for Owner, Admin and Staff loads without errors
  * Logs in through the API and injects the session. Never prints passwords or tokens.
  */
+import target, { browserArgs, smokeCredentials } from "./test-target.mjs";
 import { createHash } from "node:crypto";
 import { readFileSync, existsSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -13,9 +14,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const SITE_ROOT = process.env.SITE_ROOT || join(root, "..", "migranja-refresh");
-const API = process.env.PORTAL_API_URL || "https://migranja-portal.migranja-events.workers.dev";
-const PORTAL = process.env.PORTAL_URL || "https://www.migranjaevents.com/portal/";
-const ORIGIN = "https://www.migranjaevents.com";
+const API = target.api;
+const PORTAL = target.portal;
+const ORIGIN = target.site;
 const CHROME = process.env.CHROME_PATH || "/usr/bin/google-chrome-stable";
 const LIVE_FILES = [
   "assets/js/portal/modules.js",
@@ -72,7 +73,8 @@ async function loadPuppeteer() {
     join("/tmp/ui-smoke-r5/node_modules/puppeteer-core/lib/esm/puppeteer/puppeteer-core.js"),
     join("/tmp/ui-smoke/node_modules/puppeteer-core/lib/esm/puppeteer/puppeteer-core.js"),
     join("/tmp/ui-smoke/node_modules/puppeteer-core/index.js"),
-    join(root, "node_modules/puppeteer-core/index.js")
+    join(root, "node_modules/puppeteer-core/index.js"),
+    join(root, "..", "migranja-v2", "qa-round1", "tools", "node_modules", "puppeteer-core", "lib", "esm", "puppeteer", "puppeteer-core.js")
   ];
   for (const file of candidates) {
     try {
@@ -163,7 +165,7 @@ function portalUrl(commit) {
   return `${base}?v=${encodeURIComponent(commit || "live")}&t=${Date.now()}`;
 }
 
-const users = parseStaffFile(readFileSync(join(root, ".sample-staff"), "utf8"));
+const users = parseStaffFile(readFileSync(smokeCredentials(), "utf8"));
 const commit = siteCommit();
 if (!commit) console.log("WARN  could not read the site commit; still checking live JS against local files");
 await waitForLiveJs(commit);
@@ -172,7 +174,7 @@ const puppeteer = await loadPuppeteer();
 const browser = await puppeteer.launch({
   executablePath: CHROME,
   headless: true,
-  args: ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"]
+  args: ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu", ...browserArgs]
 });
 
 const results = [];
@@ -217,7 +219,7 @@ try {
 
   for (const [role, user] of roles) {
     if (!user) {
-      check(`${role} login`, false, "login missing from .sample-staff");
+      check(`${role} login`, false, "login missing from the selected credential file");
       continue;
     }
     const session = await login(user.email, user.password);

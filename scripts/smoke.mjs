@@ -1,15 +1,16 @@
 /**
- * Post-deploy smoke test. Reads sample logins from .sample-staff
+ * Post-deploy smoke test against preview by default. Reads preview sample logins from .sample-staff-preview
  * (never prints passwords or tokens). Creates one SAMPLE record per
  * new module, then checks a few high-priority guards.
  */
+import target, { smokeCredentials } from "./test-target.mjs";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const API = process.env.PORTAL_API_URL || "https://migranja-portal.migranja-events.workers.dev";
-const ORIGIN = "https://www.migranjaevents.com";
+const API = target.api;
+const ORIGIN = target.site;
 
 function fail(message) {
   console.error(message);
@@ -89,9 +90,9 @@ async function logout(token) {
   await request("/api/auth/logout", { method: "POST", token, body: {} });
 }
 
-const staffText = readFileSync(join(root, ".sample-staff"), "utf8");
+const staffText = readFileSync(smokeCredentials(), "utf8");
 const users = parseStaffFile(staffText);
-if (!users.admin) fail("Could not read the SAMPLE Admin login from .sample-staff");
+if (!users.admin) fail("Could not read the SAMPLE Admin login from the selected credential file");
 
 const results = [];
 function check(name, ok, detail) {

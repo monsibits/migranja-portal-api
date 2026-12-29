@@ -1,3 +1,5 @@
+import target, { browserArgs, requirePreview } from "../test-target.mjs";
+requirePreview("phase1-api-tests.mjs");
 import fs from "node:fs";
 import assert from "node:assert/strict";
 import { getPreviewFixtures, uniqueFutureDate } from "./preview-fixtures.mjs";
@@ -5,8 +7,8 @@ const PREVIEW_CREDENTIALS = process.env.PREVIEW_CREDENTIALS_FILE || ((await impo
   ? new URL("../../.sample-staff-preview", import.meta.url)
   : "/workspace/migranja-portal-api/.sample-staff-preview");
 
-const API = "https://migranja-portal-preview.migranja-events.workers.dev";
-const SITE = "https://migranja-preview.pages.dev";
+const API = target.api;
+const SITE = target.site;
 
 // Parse preview test credentials without ever printing them
 const creds = {};
