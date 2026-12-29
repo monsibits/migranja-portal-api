@@ -178,6 +178,128 @@ function parseTimelineLines(timelineText) {
   });
 }
 
+
+// Time of the last change already stored. Rows created on the server have no client
+// change time yet; their creation time is not a competing edit, so only a later
+// server-side edit (updated_at after created_at) counts against an offline change.
+function storedChangeTime(row) {
+  if (row.client_changed_at) return row.client_changed_at;
+  if (!row.updated_at) return null;
+  if (row.created_at && Date.parse(row.updated_at) <= Date.parse(row.created_at)) return null;
+  return row.updated_at;
+}
+
+// Client change time, clamped so a clock that is ahead cannot win forever.
+function clientChangedAt(payload, op) {
+  const now = Date.now();
+  const raw = (payload && (payload.changed_at || payload.client_changed_at)) || (op && op.created_at) || (payload && (payload.done_at || payload.arrived_at)) || null;
+  let t = raw ? Date.parse(raw) : NaN;
+  if (!Number.isFinite(t)) t = now;
+  if (t > now + 2 * 60 * 1000) t = now;
+  if (t < now - 30 * 24 * 60 * 60 * 1000) t = now;
+  return new Date(t).toISOString();
+}
+
+function isOlderThanStored(incoming, stored) {
+  if (!stored) return false;
+  const a = Date.parse(incoming);
+  const b = Date.parse(stored);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return false;
+  return a < b;
+}
+
+function bytesToBase64(bytes) {
+  let bin = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+function stripJpegMetadata(bytes) {
+  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return bytes;
+  const out = [0xff, 0xd8];
+  let i = 2;
+  while (i < bytes.length) {
+    if (bytes[i] !== 0xff) { out.push(...bytes.subarray(i)); break; }
+    let marker = bytes[i + 1];
+    while (marker === 0xff && i + 2 < bytes.length) { i += 1; marker = bytes[i + 1]; }
+    if (marker === 0xda) { out.push(...bytes.subarray(i)); break; } // start of scan: copy the rest
+    if (marker === 0xd9) { out.push(0xff, 0xd9); break; }
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) { out.push(0xff, marker); i += 2; continue; }
+    const len = (bytes[i + 2] << 8) | bytes[i + 3];
+    if (len < 2) { out.push(...bytes.subarray(i)); break; }
+    const isMetadata = (marker >= 0xe1 && marker <= 0xef) || marker === 0xfe; // APP1-APP15 (EXIF, XMP, IPTC) and comments; keep APP0 JFIF
+    if (!isMetadata) out.push(...bytes.subarray(i, i + 2 + len));
+    i += 2 + len;
+  }
+  return new Uint8Array(out);
+}
+
+function stripPngMetadata(bytes) {
+  const sig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  if (bytes.length < 8 || sig.some((b, i) => bytes[i] !== b)) return bytes;
+  const drop = new Set(["eXIf", "tEXt", "zTXt", "iTXt", "tIME"]);
+  const parts = [bytes.subarray(0, 8)];
+  let i = 8;
+  while (i + 8 <= bytes.length) {
+    const len = ((bytes[i] << 24) | (bytes[i + 1] << 16) | (bytes[i + 2] << 8) | bytes[i + 3]) >>> 0;
+    const type = String.fromCharCode(bytes[i + 4], bytes[i + 5], bytes[i + 6], bytes[i + 7]);
+    const end = i + 12 + len;
+    if (end > bytes.length) { parts.push(bytes.subarray(i)); break; }
+    if (!drop.has(type)) parts.push(bytes.subarray(i, end));
+    i = end;
+    if (type === "IEND") break;
+  }
+  const total = parts.reduce((n, p) => n + p.length, 0);
+  const out = new Uint8Array(total);
+  let o = 0;
+  for (const p of parts) { out.set(p, o); o += p.length; }
+  return out;
+}
+
+function stripWebpMetadata(bytes) {
+  if (bytes.length < 12) return bytes;
+  const fourcc = (o) => String.fromCharCode(bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]);
+  const parts = [bytes.subarray(0, 12)];
+  let i = 12;
+  let changed = false;
+  while (i + 8 <= bytes.length) {
+    const type = fourcc(i);
+    const len = (bytes[i + 4] | (bytes[i + 5] << 8) | (bytes[i + 6] << 16) | (bytes[i + 7] << 24)) >>> 0;
+    const padded = len + (len & 1);
+    const end = Math.min(bytes.length, i + 8 + padded);
+    if (type === "EXIF" || type === "XMP ") {
+      changed = true;
+    } else if (type === "VP8X" && len >= 1) {
+      const chunk = bytes.slice(i, end);
+      chunk[8] = chunk[8] & ~0x08 & ~0x04; // clear EXIF and XMP flags
+      parts.push(chunk);
+    } else {
+      parts.push(bytes.subarray(i, end));
+    }
+    i = end;
+  }
+  if (!changed) return bytes;
+  const total = parts.reduce((n, p) => n + p.length, 0);
+  const out = new Uint8Array(total);
+  let o = 0;
+  for (const p of parts) { out.set(p, o); o += p.length; }
+  const riff = total - 8;
+  out[4] = riff & 0xff; out[5] = (riff >> 8) & 0xff; out[6] = (riff >> 16) & 0xff; out[7] = (riff >> 24) & 0xff;
+  return out;
+}
+
+function stripPhotoMetadata(mime, bytes) {
+  try {
+    if (mime === "image/jpeg") return stripJpegMetadata(bytes);
+    if (mime === "image/png") return stripPngMetadata(bytes);
+    if (mime === "image/webp") return stripWebpMetadata(bytes);
+  } catch {}
+  return bytes;
+}
+
 async function upsertDevice(env, user, payload, request) {
   const id = String(payload.device_id || payload.id || "").trim();
   if (!id || id.length > 80) return { error: "Please send a valid device id." };
@@ -186,11 +308,16 @@ async function upsertDevice(env, user, payload, request) {
   const pendingCount = Math.max(0, Math.min(10000, Math.floor(Number(payload.pending_count) || 0)));
   const now = isoNow();
   const sample = emSample(user);
-  const existing = await env.DB.prepare("SELECT id FROM devices WHERE id = ?").bind(id).first();
+  const existing = await env.DB.prepare("SELECT id, user_id FROM devices WHERE id = ?").bind(id).first();
   if (existing) {
+    // F15: a device stays bound to the user who registered it. The Owner can reset it.
+    if (existing.user_id && existing.user_id !== user.id && user.role !== "owner") {
+      return { error: "This iPad is registered to another staff account. Ask the Owner to reset it.", status: 403 };
+    }
+    const ownerUser = existing.user_id && user.role === "owner" && existing.user_id !== user.id ? existing.user_id : user.id;
     await env.DB.prepare(
       "UPDATE devices SET name = ?, user_id = ?, last_sync_at = ?, app_version = ?, pending_count = ? WHERE id = ?"
-    ).bind(name, user.id, now, appVersion, pendingCount, id).run();
+    ).bind(name, ownerUser, now, appVersion, pendingCount, id).run();
   } else {
     await env.DB.prepare(
       "INSERT INTO devices (id, name, user_id, last_sync_at, app_version, pending_count, created_at, created_by, is_sample) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
@@ -440,10 +567,15 @@ async function applyRunSheetOp(env, user, request, payload, deviceId) {
     const notes = payload.notes !== undefined ? String(payload.notes).trim().slice(0, 1000) : existing.notes;
     const doneAt = status.value === "done" || status.value === "delayed" ? (payload.done_at || now) : null;
     const doneBy = status.value === "done" || status.value === "delayed" ? user.id : null;
+    const changedAt = clientChangedAt(payload, payload.__op);
+    if (isOlderThanStored(changedAt, storedChangeTime(existing))) {
+      await audit(env, user, "conflict_skipped", "run_sheet_steps", existing.id, `older change ${status.value} at ${changedAt} kept current ${existing.status}`, request, existing.is_sample || sample);
+      return { step: existing, entity_id: existing.id, superseded: true };
+    }
     await env.DB.batch([
       env.DB.prepare(
-        "UPDATE run_sheet_steps SET title = ?, time = ?, owner = ?, status = ?, done_at = ?, done_by = ?, notes = ?, device_id = ?, updated_at = ? WHERE id = ?"
-      ).bind(title, time, owner, status.value, doneAt, doneBy, notes, deviceId || existing.device_id || null, now, existing.id),
+        "UPDATE run_sheet_steps SET title = ?, time = ?, owner = ?, status = ?, done_at = ?, done_by = ?, notes = ?, device_id = ?, updated_at = ?, client_changed_at = ? WHERE id = ?"
+      ).bind(title, time, owner, status.value, doneAt, doneBy, notes, deviceId || existing.device_id || null, now, changedAt, existing.id),
       auditStmt(env, user, "update", "run_sheet_steps", existing.id, `${status.value}${notes ? `: ${notes.slice(0, 80)}` : ""}`, request, existing.is_sample || sample)
     ]);
     const step = await env.DB.prepare("SELECT * FROM run_sheet_steps WHERE id = ?").bind(existing.id).first();
@@ -546,13 +678,19 @@ async function patchChecklistItemOp(env, user, request, itemId, payload, deviceI
     }
   }
   const now = isoNow();
+  const changedAt = clientChangedAt(payload, payload.__op);
+  const sample = item.is_sample || emSample(user);
+  if (isOlderThanStored(changedAt, storedChangeTime(item))) {
+    await audit(env, user, "conflict_skipped", "checklist_items", itemId, `older change done=${done} at ${changedAt} kept current value done=${item.done}${deviceId ? ` dev=${deviceId}` : ""}`, request, sample);
+    const current = await env.DB.prepare("SELECT * FROM checklist_items WHERE id = ?").bind(itemId).first();
+    return { item: current, entity_id: itemId, superseded: true };
+  }
   const doneAt = done === 1 ? (payload.done_at || now) : null;
   const doneBy = done === 1 ? user.id : null;
-  const sample = item.is_sample || emSample(user);
   await env.DB.batch([
     env.DB.prepare(
-      "UPDATE checklist_items SET done = ?, notes = ?, done_by = ?, done_at = ?, device_id = ?, client_uuid = COALESCE(?, client_uuid), updated_at = ? WHERE id = ?"
-    ).bind(done, note, doneBy, doneAt, deviceId || item.device_id || null, payload.client_uuid || null, now, itemId),
+      "UPDATE checklist_items SET done = ?, notes = ?, done_by = ?, done_at = ?, device_id = ?, client_uuid = COALESCE(?, client_uuid), updated_at = ?, client_changed_at = ? WHERE id = ?"
+    ).bind(done, note, doneBy, doneAt, deviceId || item.device_id || null, payload.client_uuid || null, now, changedAt, itemId),
     auditStmt(env, user, "update", "checklist_items", itemId, `done=${done}${note ? ` note=${note.slice(0, 80)}` : ""}${deviceId ? ` dev=${deviceId}` : ""}`, request, sample)
   ]);
   const updated = await env.DB.prepare("SELECT * FROM checklist_items WHERE id = ?").bind(itemId).first();
@@ -582,7 +720,7 @@ async function signOffChecklist(checklistId, request, env, user) {
 async function createAttachmentOp(env, user, request, payload, deviceId) {
   const entity = vOneOf(String(payload.entity || ""), ATTACH_ENTITIES, "entity");
   if (entity.error) return { error: entity.error, status: 400 };
-  const entityId = String(payload.entity_id || "").trim();
+  let entityId = String(payload.entity_id || "").trim();
   if (!entityId) return { error: "entity_id is required.", status: 400 };
   const mime = String(payload.mime || "").trim().toLowerCase();
   if (!ALLOWED_PHOTO_MIMES.has(mime)) {
@@ -610,10 +748,26 @@ async function createAttachmentOp(env, user, request, payload, deviceId) {
   const sample = emSample(user);
   const ext = mime === "image/png" ? "png" : mime === "image/webp" ? "webp" : "jpg";
   const filename = String(payload.filename || `${entity.value}-${id.slice(0, 8)}.${ext}`).replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 120);
+  // A photo queued offline for a record created offline refers to it by "client:<client_uuid>".
+  let resolvedFromClient = false;
+  if (entityId.startsWith("client:")) {
+    const ref = entityId.slice(7);
+    const byClient = {
+      incident: "SELECT id FROM incidents WHERE client_uuid = ?",
+      arrival: "SELECT id FROM event_arrivals WHERE client_uuid = ?",
+      run_sheet_step: "SELECT id FROM run_sheet_steps WHERE client_uuid = ?",
+      checklist: "SELECT id FROM checklists WHERE client_uuid = ?",
+      checklist_item: "SELECT id FROM checklist_items WHERE client_uuid = ?"
+    };
+    const found = byClient[entity.value] ? await env.DB.prepare(byClient[entity.value]).bind(ref).first() : null;
+    if (!found) return { error: "The item for this photo has not synced yet.", status: 409 };
+    entityId = found.id;
+    resolvedFromClient = true;
+  }
   const targetQueries = {
     event: "SELECT id AS event_id, is_sample FROM events WHERE id = ?",
     checklist: "SELECT event_id, is_sample FROM checklists WHERE id = ?",
-    checklist_item: "SELECT c.event_id, c.is_sample FROM checklist_items ci JOIN checklists c ON c.id = ci.checklist_id WHERE ci.id = ?",
+    checklist_item: "SELECT c.event_id, c.signed_off_at, c.is_sample FROM checklist_items ci JOIN checklists c ON c.id = ci.checklist_id WHERE ci.id = ?",
     incident: "SELECT event_id, is_sample FROM incidents WHERE id = ?",
     run_sheet_step: "SELECT event_id, is_sample FROM run_sheet_steps WHERE id = ?",
     arrival: "SELECT event_id, is_sample FROM event_arrivals WHERE id = ?"
@@ -624,12 +778,24 @@ async function createAttachmentOp(env, user, request, payload, deviceId) {
   }
   const target = await env.DB.prepare(targetQueries[entity.value]).bind(entityId).first();
   if (!target) return { error: "The item for this photo was not found.", status: 404 };
+  if (entity.value === "checklist_item" && target.signed_off_at && user.role === "staff") {
+    return { error: "This checklist has been signed off and staff cannot add photos to it.", status: 403 };
+  }
+  if (entity.value === "checklist" ) {
+    const cl = await env.DB.prepare("SELECT signed_off_at FROM checklists WHERE id = ?").bind(entityId).first();
+    if (cl && cl.signed_off_at && user.role === "staff") {
+      return { error: "This checklist has been signed off and staff cannot add photos to it.", status: 403 };
+    }
+  }
   const eventId = requestedEventId || target.event_id || null;
   if (requestedEventId && target.event_id && requestedEventId !== target.event_id) {
     return { error: "The item for this photo belongs to a different event.", status: 400 };
   }
   const attachmentEvent = eventId ? await findEventModeEvent(env, eventId) : null;
   if (eventId && !attachmentEvent) return { error: "Event not found.", status: 404 };
+  const cleanBytes = stripPhotoMetadata(mime, decoded.bytes);
+  const cleanB64 = cleanBytes === decoded.bytes ? decoded.clean : bytesToBase64(cleanBytes);
+  decoded = { bytes: cleanBytes, clean: cleanB64 };
   const baseAtt = { id, filename, mime, is_sample: sample };
   const stored = await savePhotoBlob(env, baseAtt, decoded.bytes, decoded.clean);
   await env.DB.batch([
@@ -682,10 +848,15 @@ async function patchIncidentOp(env, user, request, id, payload) {
   const resolvedAt = status.value === "resolved" ? (existing.resolved_at || now) : null;
   const resolvedBy = status.value === "resolved" ? (existing.resolved_by || user.id) : null;
   const sample = existing.is_sample || emSample(user);
+  const changedAt = clientChangedAt(payload, payload.__op);
+  if (isOlderThanStored(changedAt, existing.client_changed_at)) {
+    await audit(env, user, "conflict_skipped", "incidents", id, `older change status=${status.value} at ${changedAt} kept current ${existing.status}`, request, sample);
+    return { incident: existing, entity_id: id, superseded: true };
+  }
   await env.DB.batch([
     env.DB.prepare(
-      "UPDATE incidents SET status = ?, resolution_notes = ?, resolved_at = ?, resolved_by = ? WHERE id = ?"
-    ).bind(status.value, notes, resolvedAt, resolvedBy, id),
+      "UPDATE incidents SET status = ?, resolution_notes = ?, resolved_at = ?, resolved_by = ?, client_changed_at = ? WHERE id = ?"
+    ).bind(status.value, notes, resolvedAt, resolvedBy, changedAt, id),
     auditStmt(env, user, "update", "incidents", id, `status=${status.value}`, request, sample)
   ]);
   const updated = await env.DB.prepare(
@@ -729,10 +900,15 @@ async function markArrivalOp(env, user, request, id, payload, deviceId) {
   const arrivedBy = arrivedAt ? (existing.arrived_by || user.id) : null;
   const notes = payload.notes !== undefined ? String(payload.notes || "").trim().slice(0, 500) : (existing.notes || "");
   const sample = existing.is_sample || emSample(user);
+  const changedAt = clientChangedAt(payload, payload.__op);
+  if (isOlderThanStored(changedAt, existing.client_changed_at)) {
+    await audit(env, user, "conflict_skipped", "event_arrivals", id, `older arrival change at ${changedAt} kept current state`, request, sample);
+    return { arrival: existing, entity_id: id, superseded: true };
+  }
   await env.DB.batch([
     env.DB.prepare(
-      "UPDATE event_arrivals SET arrived_at = ?, arrived_by = ?, notes = ?, device_id = COALESCE(?, device_id) WHERE id = ?"
-    ).bind(arrivedAt, arrivedBy, notes, deviceId || null, id),
+      "UPDATE event_arrivals SET arrived_at = ?, arrived_by = ?, notes = ?, device_id = COALESCE(?, device_id), client_changed_at = ? WHERE id = ?"
+    ).bind(arrivedAt, arrivedBy, notes, deviceId || null, changedAt, id),
     auditStmt(env, user, "arrive", "event_arrivals", id, `${existing.name} ${arrivedAt ? "arrived" : "cleared"}`, request, sample)
   ]);
   const arrival = await env.DB.prepare(
@@ -746,28 +922,42 @@ async function handleSyncBatch(request, env, user) {
   const body = await readJson(request);
   if (!body || !Array.isArray(body.ops)) return json({ error: "Please send an ops array." }, 400, request);
   const deviceId = String(body.device_id || "").trim() || `dev-${user.id.slice(0, 8)}`;
-  await upsertDevice(env, user, {
+  const deviceOut = await upsertDevice(env, user, {
     device_id: deviceId,
     device_name: body.device_name || "iPad",
     app_version: body.app_version || "v2.0-preview",
     pending_count: 0
   }, request);
+  if (deviceOut.error && deviceOut.status === 403) {
+    return json({ error: deviceOut.error }, 403, request);
+  }
 
   const results = [];
+  // Apply creates first, then photos, then updates, so a photo for a new incident
+  // finds the incident and a photo-required tick finds its photo. Results keep request order.
+  const rank = (op) => {
+    const entity = String(op && op.entity || "");
+    const payload = (op && op.payload) || {};
+    if (entity === "attachment") return 1;
+    if (!payload.id && ["incident", "arrival", "run_sheet_step", "checklist_run"].includes(entity)) return 0;
+    return 2;
+  };
+  const ordered = body.ops.slice(0, 100).map((op, index) => ({ op, index })).sort((a, b) => rank(a.op) - rank(b.op) || a.index - b.index);
   const sample = emSample(user);
-  for (const op of body.ops.slice(0, 100)) {
+  const resultSlots = [];
+  for (const { op, index } of ordered) {
     const clientUuid = String(op && op.client_uuid || "").trim();
     const entity = String(op && op.entity || "").trim();
-    const payload = (op && op.payload && typeof op.payload === "object") ? { ...op.payload, client_uuid: clientUuid } : { client_uuid: clientUuid };
+    const payload = (op && op.payload && typeof op.payload === "object") ? { ...op.payload, client_uuid: clientUuid, __op: { created_at: op.created_at || null } } : { client_uuid: clientUuid };
     if (!clientUuid || !entity) {
-      results.push({ client_uuid: clientUuid, ok: false, error: "client_uuid and entity are required." });
+      resultSlots.push({ index, row: { client_uuid: clientUuid, ok: false, status: 400, error: "client_uuid and entity are required." } });
       continue;
     }
     const prior = await env.DB.prepare("SELECT entity_id, result_json FROM sync_ops WHERE client_uuid = ?").bind(clientUuid).first();
     if (prior) {
       let cached = null;
       try { cached = JSON.parse(prior.result_json || "null"); } catch {}
-      results.push({ client_uuid: clientUuid, ok: true, deduped: true, entity_id: prior.entity_id, result: cached });
+      resultSlots.push({ index, row: { client_uuid: clientUuid, ok: true, deduped: true, entity_id: prior.entity_id, result: cached } });
       continue;
     }
     let out;
@@ -787,15 +977,17 @@ async function handleSyncBatch(request, env, user) {
       out = { error: err.message || "Sync operation failed.", status: 500 };
     }
     if (out.error) {
-      results.push({ client_uuid: clientUuid, ok: false, status: out.status || 400, error: out.error });
+      resultSlots.push({ index, row: { client_uuid: clientUuid, ok: false, status: out.status || 400, error: out.error } });
       continue;
     }
     const resultJson = JSON.stringify(out).slice(0, 8000);
     await env.DB.prepare(
       "INSERT OR IGNORE INTO sync_ops (id, client_uuid, device_id, user_id, entity, entity_id, result_json, received_at, is_sample) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
     ).bind(randomId(), clientUuid, deviceId, user.id, entity, out.entity_id || null, resultJson, isoNow(), sample).run();
-    results.push({ client_uuid: clientUuid, ok: true, deduped: false, entity_id: out.entity_id || null, result: out });
+    resultSlots.push({ index, row: { client_uuid: clientUuid, ok: true, deduped: false, entity_id: out.entity_id || null, result: out, superseded: Boolean(out.superseded) } });
   }
+  resultSlots.sort((a, b) => a.index - b.index);
+  for (const slot of resultSlots) results.push(slot.row);
 
   return json({
     ok: true,
@@ -818,8 +1010,19 @@ export async function handleEventMode(request, env, user, url) {
     if (!originAllowed(request)) return json({ error: "This request is not allowed from that page." }, 403, request);
     const body = (await readJson(request)) || {};
     const out = await upsertDevice(env, user, body, request);
-    if (out.error) return json({ error: out.error }, 400, request);
+    if (out.error) return json({ error: out.error }, out.status || 400, request);
     return json({ device: out.device }, 200, request);
+  }
+  if (parts[0] === "api" && parts[1] === "devices" && parts[2] && parts[3] === "reset" && method === "POST") {
+    if (!originAllowed(request)) return json({ error: "This request is not allowed from that page." }, 403, request);
+    if (user.role !== "owner") return json({ error: "Owner access required." }, 403, request);
+    const dev = await env.DB.prepare("SELECT id, user_id, is_sample FROM devices WHERE id = ?").bind(parts[2]).first();
+    if (!dev) return json({ error: "Device not found." }, 404, request);
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM devices WHERE id = ?").bind(dev.id),
+      auditStmt(env, user, "reset", "devices", dev.id, `Owner reset device registration (was ${dev.user_id})`, request, dev.is_sample || emSample(user))
+    ]);
+    return json({ ok: true, reset: dev.id }, 200, request);
   }
   if (path === "/api/event-mode/home" && method === "GET") {
     return eventModeHome(env, request);
