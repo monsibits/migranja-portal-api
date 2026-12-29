@@ -2350,7 +2350,7 @@ async function cashflowReport(env, request, user) {
     const outC = row.outCents + (demoMode ? row.sampleOutCents : 0);
     balanceCents += (inC - outC);
     return {
-      date: row.date,
+      date: row.date, sampleIn: row.sampleInCents / 100, sampleOut: row.sampleOutCents / 100,
       in: inC / 100, out: outC / 100, net: (inC - outC) / 100, running: balanceCents / 100,
       in_cents: inC, out_cents: outC, net_cents: inC - outC, running_cents: balanceCents
     };

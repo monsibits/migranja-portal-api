@@ -21,3 +21,10 @@ Running the smoke tests against live requires both `--target=live` and `CONFIRM_
 `PORTAL_API_URL` and `PORTAL_URL` must match the selected target; mismatched overrides are rejected.
 The Phase 1 tests in this directory only run against preview.
 Preview smoke tests read `.sample-staff-preview`; live smoke tests read `.sample-staff` unless a separate credential file is specified.
+
+## Phase 2 and accounting
+
+- `phase2-api-tests.mjs` and `phase2-browser-tests.mjs`: POS, payment schedules and stock counts.
+- `accounting-regression-tests.mjs`: offline comparison with the reports before Phase 2, using in-memory SQLite (Node with `node:sqlite`).
+- `accounting-preview-tests.mjs`: existing event income alongside POS sales on preview. Run when no other tests are writing to preview.
+- `phase2-b28-tests.mjs`: B28 test-target and live-isolation checks. Optionally verifies saved regression results and read-only live count snapshots with `--results=<dir> --before=<file> --after=<file>`.
