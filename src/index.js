@@ -2369,7 +2369,6 @@ const SAMPLE_FK_REFS = [
   ["event_item_allocations", "item_id", "inventory_items"],
   ["checklists", "event_id", "events"],
   ["checklists", "assigned_to", "users"],
-  ["checklists", "template_id", "hk_templates"],
   ["checklist_items", "checklist_id", "checklists"],
   ["issues", "assigned_to", "users"],
   ["inventory_moves", "created_by", "users"],
@@ -2382,24 +2381,22 @@ const SAMPLE_FK_REFS = [
   ["cash_advances", "user_id", "users"],
   ["leave_requests", "user_id", "users"],
   ["payroll_entries", "user_id", "users"],
-  ["payroll_lines", "entry_id", "payroll_entries"],
+  ["payroll_lines", "period_id", "payroll_periods"],
   
   ["payment_schedule", "event_id", "events"],
   ["payment_schedule", "contract_id", "contracts"]
 ];
 
 async function findSampleBlockers(env) {
-  const found = [];
-  for (const [table, col, target] of SAMPLE_FK_REFS) {
-    const sql = `SELECT '${table}' AS src, id FROM ${table} WHERE IFNULL(is_sample, 0) = 0 AND ${col} IS NOT NULL AND ${col} IN (SELECT id FROM ${target} WHERE IFNULL(is_sample, 0) = 1) LIMIT 20`;
-    const { results } = await env.DB.prepare(sql).all();
-    if (results && results.length) found.push(...results);
-  }
-  const profiles = await env.DB.prepare(
+  const statements = SAMPLE_FK_REFS.map(([table, col, target]) => {
+    const key = table === "event_details" ? "event_id" : "id";
+    return env.DB.prepare(`SELECT '${table}' AS src, ${key} AS id FROM ${table} WHERE IFNULL(is_sample, 0) = 0 AND ${col} IS NOT NULL AND ${col} IN (SELECT id FROM ${target} WHERE IFNULL(is_sample, 0) = 1) LIMIT 20`);
+  });
+  statements.push(env.DB.prepare(
     "SELECT 'staff_profiles' AS src, user_id AS id FROM staff_profiles WHERE IFNULL(is_sample, 0) = 0 AND user_id IN (SELECT id FROM users WHERE IFNULL(is_sample, 0) = 1) LIMIT 20"
-  ).all();
-  if (profiles.results && profiles.results.length) found.push(...profiles.results);
-  return found;
+  ));
+  const results = await env.DB.batch(statements);
+  return results.flatMap((result) => result.results || []);
 }
 
 async function removeSample(request, env, user) {
