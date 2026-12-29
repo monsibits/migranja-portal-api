@@ -5,7 +5,7 @@ CREATE TABLE IF NOT EXISTS pos_counters (is_sample INTEGER NOT NULL DEFAULT 0, c
 );
 
 CREATE TABLE IF NOT EXISTS pos_devices (is_sample INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, created_by TEXT, test_run TEXT, 
-  id TEXT PRIMARY KEY, name TEXT NOT NULL, revoked_at TEXT, revoked_by TEXT, revoke_reason TEXT, last_seen_at TEXT, pending_count INTEGER NOT NULL DEFAULT 0
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, revoked_at TEXT, revoked_by TEXT, revoke_reason TEXT, last_seen_at TEXT, pending_count INTEGER NOT NULL DEFAULT 0, event_device_id TEXT
 );
 
 CREATE TABLE IF NOT EXISTS pos_device_sessions (is_sample INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, created_by TEXT, test_run TEXT, 
@@ -113,3 +113,90 @@ BEGIN
  FROM inventory_items i JOIN pos_sales s ON s.id=NEW.sale_id
  WHERE i.id=NEW.inventory_item_id AND i.qty_on_hand<0;
 END;
+
+CREATE TRIGGER IF NOT EXISTS phase2_allocation_check BEFORE INSERT ON phase2_allocations
+BEGIN
+ SELECT RAISE(ABORT,'phase2:overpayment') WHERE NOT EXISTS (
+   SELECT 1 FROM payment_schedule s WHERE s.id=NEW.schedule_id
+   AND COALESCE(s.amount_cents,s.amount*100) >= NEW.amount_cents +
+     COALESCE((SELECT SUM(a.amount_cents) FROM phase2_allocations a JOIN payments p ON p.id=a.payment_id
+               WHERE a.schedule_id=NEW.schedule_id AND p.voided_at IS NULL),0)
+ );
+ SELECT RAISE(ABORT,'phase2:allocation_exceeds_payment') WHERE NOT EXISTS (
+   SELECT 1 FROM payments p WHERE p.id=NEW.payment_id AND p.voided_at IS NULL AND p.kind!='refund'
+   AND COALESCE(p.amount_cents,p.amount*100) >= NEW.amount_cents +
+     COALESCE((SELECT SUM(a.amount_cents) FROM phase2_allocations a WHERE a.payment_id=NEW.payment_id),0)
+ );
+END;
+
+CREATE TRIGGER IF NOT EXISTS phase2_allocation_update AFTER INSERT ON phase2_allocations
+BEGIN
+ UPDATE phase2_schedule SET
+   paid_cents=COALESCE((SELECT SUM(a.amount_cents) FROM phase2_allocations a JOIN payments p ON p.id=a.payment_id WHERE a.schedule_id=NEW.schedule_id AND p.voided_at IS NULL),0),
+   status=CASE
+     WHEN COALESCE((SELECT SUM(a.amount_cents) FROM phase2_allocations a JOIN payments p ON p.id=a.payment_id WHERE a.schedule_id=NEW.schedule_id AND p.voided_at IS NULL),0) >= (SELECT COALESCE(amount_cents,amount*100) FROM payment_schedule WHERE id=NEW.schedule_id) THEN 'paid'
+     WHEN COALESCE((SELECT SUM(a.amount_cents) FROM phase2_allocations a JOIN payments p ON p.id=a.payment_id WHERE a.schedule_id=NEW.schedule_id AND p.voided_at IS NULL),0) > 0 THEN 'partial'
+     ELSE 'unpaid' END,
+   updated_at=NEW.created_at
+ WHERE id=NEW.schedule_id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS phase2_payment_voided AFTER UPDATE OF voided_at ON payments
+WHEN OLD.voided_at IS NULL AND NEW.voided_at IS NOT NULL
+BEGIN
+ UPDATE phase2_schedule SET
+   paid_cents=COALESCE((SELECT SUM(a.amount_cents) FROM phase2_allocations a JOIN payments p ON p.id=a.payment_id WHERE a.schedule_id=phase2_schedule.id AND p.voided_at IS NULL),0),
+   status=CASE
+     WHEN COALESCE((SELECT SUM(a.amount_cents) FROM phase2_allocations a JOIN payments p ON p.id=a.payment_id WHERE a.schedule_id=phase2_schedule.id AND p.voided_at IS NULL),0) = 0 THEN 'unpaid'
+     WHEN COALESCE((SELECT SUM(a.amount_cents) FROM phase2_allocations a JOIN payments p ON p.id=a.payment_id WHERE a.schedule_id=phase2_schedule.id AND p.voided_at IS NULL),0) >= (SELECT COALESCE(amount_cents,amount*100) FROM payment_schedule WHERE id=phase2_schedule.id) THEN 'paid'
+     ELSE 'partial' END,
+   updated_at=NEW.voided_at
+ WHERE id IN (SELECT schedule_id FROM phase2_allocations WHERE payment_id=NEW.id);
+
+ INSERT OR IGNORE INTO pos_ledger(id,source_type,source_id,kind,shift_id,method,amount_cents,business_date,is_sample,created_at,created_by,test_run)
+ SELECT 'void-'||l.id,l.source_type,l.source_id,'reversal',NULL,l.method,-l.amount_cents,date(NEW.voided_at,'+8 hours'),l.is_sample,NEW.voided_at,NEW.voided_by,l.test_run
+ FROM pos_ledger l WHERE l.source_type='event_payment' AND l.source_id=NEW.id AND l.kind='payment';
+END;
+
+CREATE TRIGGER IF NOT EXISTS phase2_sale_voided AFTER UPDATE OF voided_at ON pos_sales
+WHEN OLD.voided_at IS NULL AND NEW.voided_at IS NOT NULL
+BEGIN
+ INSERT INTO inventory_moves(id,item_id,kind,qty,signed_qty,event_id,notes,created_at,created_by,is_sample,location_id)
+ SELECT 'p2v-'||l.id,l.inventory_item_id,'return',l.qty,l.qty,NEW.event_id,'POS void '||NEW.receipt_no,NEW.voided_at,NEW.voided_by,l.is_sample,m.location_id
+ FROM pos_sale_lines l JOIN inventory_moves m ON m.id='p2-'||l.id WHERE l.sale_id=NEW.id;
+
+ UPDATE inventory_items SET qty_on_hand=qty_on_hand+COALESCE((
+   SELECT SUM(l.qty) FROM pos_sale_lines l JOIN inventory_moves m ON m.id='p2-'||l.id
+   WHERE l.sale_id=NEW.id AND l.inventory_item_id=inventory_items.id),0),
+   updated_at=NEW.voided_at
+ WHERE id IN (SELECT inventory_item_id FROM pos_sale_lines WHERE sale_id=NEW.id AND inventory_item_id IS NOT NULL);
+END;
+
+CREATE TRIGGER IF NOT EXISTS phase2_scheduled_payment_limit BEFORE INSERT ON payments
+WHEN NEW.kind != 'refund' AND EXISTS (
+ SELECT 1 FROM payment_schedule s JOIN phase2_schedule x ON x.id=s.id
+ WHERE (NEW.contract_id IS NOT NULL AND s.contract_id=NEW.contract_id)
+    OR (NEW.event_id IS NOT NULL AND s.event_id=NEW.event_id)
+)
+BEGIN
+ SELECT RAISE(ABORT,'phase2:overpayment') WHERE
+ COALESCE(NEW.amount_cents,NEW.amount*100,0) +
+ COALESCE((SELECT SUM(CASE WHEN p.kind='refund' THEN -COALESCE(p.amount_cents,p.amount*100) ELSE COALESCE(p.amount_cents,p.amount*100) END)
+   FROM payments p WHERE p.voided_at IS NULL AND (
+     (NEW.contract_id IS NOT NULL AND p.contract_id=NEW.contract_id) OR
+     (NEW.event_id IS NOT NULL AND p.event_id=NEW.event_id))),0)
+ >
+ COALESCE((SELECT SUM(COALESCE(s.amount_cents,s.amount*100)) FROM payment_schedule s JOIN phase2_schedule x ON x.id=s.id
+   WHERE (NEW.contract_id IS NOT NULL AND s.contract_id=NEW.contract_id)
+      OR (NEW.event_id IS NOT NULL AND s.event_id=NEW.event_id)),0);
+END;
+
+CREATE TRIGGER IF NOT EXISTS phase2_assert_session_revoked BEFORE INSERT ON phase2_assertions WHEN NEW.code='session_revoked' BEGIN SELECT RAISE(ABORT,'phase2:session_revoked'); END;
+
+CREATE TRIGGER IF NOT EXISTS phase2_assert_shift_changed BEFORE INSERT ON phase2_assertions WHEN NEW.code='shift_changed' BEGIN SELECT RAISE(ABORT,'phase2:shift_changed'); END;
+
+CREATE TRIGGER IF NOT EXISTS phase2_assert_review_closed BEFORE INSERT ON phase2_assertions WHEN NEW.code='review_closed' BEGIN SELECT RAISE(ABORT,'phase2:review_closed'); END;
+
+CREATE TRIGGER IF NOT EXISTS phase2_assert_receipt_conflict BEFORE INSERT ON phase2_assertions WHEN NEW.code='receipt_conflict' BEGIN SELECT RAISE(ABORT,'phase2:receipt_conflict'); END;
+
+CREATE TRIGGER IF NOT EXISTS phase2_assert_allocation_exceeds_payment BEFORE INSERT ON phase2_assertions WHEN NEW.code='allocation_exceeds_payment' BEGIN SELECT RAISE(ABORT,'phase2:allocation_exceeds_payment'); END;

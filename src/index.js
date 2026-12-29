@@ -4,6 +4,7 @@
  */
 import { handleOps } from "./ops.js";
 import { handleEventMode } from "./event_mode.js";
+import { handlePhase2 } from "./phase2.js";
 
 const ALLOWED_ORIGINS = [
   "https://www.migranjaevents.com",
@@ -394,6 +395,11 @@ export {
   allow,
   audit,
   auditStmt,
+  clientIp,
+  fileResponse,
+  sha256Hex,
+  toCsv,
+  toXlsx,
   getDemoMode,
   hasSampleRows,
   setDemoMode,
@@ -622,6 +628,9 @@ async function handle(request, env, url, requestId) {
     if (!allow(user, "audit", "read")) return deny(request);
     return listAudit(env, request);
   }
+
+  const p2Response = await handlePhase2(request, env, user, url);
+  if (p2Response) return p2Response;
 
   const emResponse = await handleEventMode(request, env, user, url);
   if (emResponse) return emResponse;
@@ -2421,6 +2430,25 @@ async function removeSample(request, env, user) {
     env.DB.prepare("DELETE FROM run_sheet_steps WHERE IFNULL(is_sample, 0) = 1"),
     env.DB.prepare("DELETE FROM incidents WHERE IFNULL(is_sample, 0) = 1"),
     env.DB.prepare("DELETE FROM event_arrivals WHERE IFNULL(is_sample, 0) = 1"),
+    env.DB.prepare("DELETE FROM phase2_assertions WHERE IFNULL(is_sample, 0) = 1"),
+    env.DB.prepare("DELETE FROM phase2_idempotency WHERE IFNULL(is_sample, 0) = 1"),
+    env.DB.prepare("DELETE FROM phase2_payment_meta WHERE IFNULL(is_sample, 0) = 1"),
+    env.DB.prepare("DELETE FROM phase2_allocations WHERE IFNULL(is_sample, 0) = 1"),
+    env.DB.prepare("DELETE FROM phase2_schedule WHERE IFNULL(is_sample, 0) = 1"),
+    env.DB.prepare("DELETE FROM stock_count_lines WHERE IFNULL(is_sample, 0) = 1"),
+    env.DB.prepare("DELETE FROM stock_counts WHERE IFNULL(is_sample, 0) = 1"),
+    env.DB.prepare("DELETE FROM pos_reviews WHERE IFNULL(is_sample, 0) = 1"),
+    env.DB.prepare("DELETE FROM pos_void_requests WHERE IFNULL(is_sample, 0) = 1"),
+    env.DB.prepare("DELETE FROM pos_ledger WHERE IFNULL(is_sample, 0) = 1"),
+    env.DB.prepare("DELETE FROM pos_payments WHERE IFNULL(is_sample, 0) = 1"),
+    env.DB.prepare("DELETE FROM pos_sale_lines WHERE IFNULL(is_sample, 0) = 1"),
+    env.DB.prepare("DELETE FROM pos_sales WHERE IFNULL(is_sample, 0) = 1"),
+    env.DB.prepare("DELETE FROM pos_shifts WHERE IFNULL(is_sample, 0) = 1"),
+    env.DB.prepare("DELETE FROM pos_catalog_versions WHERE IFNULL(is_sample, 0) = 1"),
+    env.DB.prepare("DELETE FROM pos_items WHERE IFNULL(is_sample, 0) = 1"),
+    env.DB.prepare("DELETE FROM pos_device_sessions WHERE IFNULL(is_sample, 0) = 1"),
+    env.DB.prepare("DELETE FROM pos_devices WHERE IFNULL(is_sample, 0) = 1"),
+    env.DB.prepare("DELETE FROM pos_counters WHERE IFNULL(is_sample, 0) = 1"),
     env.DB.prepare("DELETE FROM devices WHERE IFNULL(is_sample, 0) = 1"),
     env.DB.prepare("DELETE FROM quote_lines WHERE IFNULL(is_sample, 0) = 1"),
     env.DB.prepare("DELETE FROM po_lines WHERE IFNULL(is_sample, 0) = 1"),
