@@ -6,6 +6,8 @@ These tests only target the Mi Granja preview and create dedicated sample events
 - `phase1-browser-tests.mjs`: iPad browser and offline tests.
 - `phase1-round1b-tests.mjs`: QA round 1 part B regression tests.
 - `phase1-round2-tests.mjs`: QA round 2 part A tests for reconnecting, stale changes, clock skew, large photos and offline navigation. Also needs Playwright.
+- `phase1-low-tests.mjs`: incident resolution notes, disclosure header sizes and expired changes on the device. Needs Playwright.
+- `test-target-tests.mjs`: offline checks that tests default to preview.
 - `preview-fixtures.mjs`: creates and selects the dedicated test events.
 
 Run from the repository root, for example `node scripts/qa/phase1-api-tests.mjs`.
