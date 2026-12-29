@@ -204,6 +204,7 @@ async function upsertDevice(env, user, payload, request) {
 }
 
 async function listDevices(env, request, user) {
+  if (user.role !== "owner") return json({ error: "Owner access required." }, 403, request);
   const sql = user.role === "owner"
     ? "SELECT d.*, u.name AS user_name, u.role AS user_role FROM devices d LEFT JOIN users u ON u.id = d.user_id ORDER BY d.last_sync_at DESC"
     : "SELECT d.*, u.name AS user_name, u.role AS user_role FROM devices d LEFT JOIN users u ON u.id = d.user_id WHERE d.user_id = ? ORDER BY d.last_sync_at DESC";
@@ -472,9 +473,9 @@ async function createChecklistRun(env, user, request, payload, deviceId) {
   const title = String(payload.title || (tpl ? `${tpl.name} · Round ${roundNo}` : `${phase.value} · Round ${roundNo}`)).trim().slice(0, 180);
   const stmts = [
     env.DB.prepare(
-      `INSERT INTO checklists (id, event_id, area_id, template_id, title, kind, status, phase, device_id, started_at, round_no, client_uuid, assigned_to, created_at, created_by, is_sample)
-       VALUES (?, ?, ?, ?, ?, ?, 'in_progress', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).bind(id, eventId, (tpl && tpl.area_id) || payload.area_id || null, templateId, title, phase.value, phase.value, deviceId || null, now, roundNo, payload.client_uuid || null, user.id, now, user.id, sample)
+      `INSERT INTO checklists (id, event_id, area_id, title, kind, status, phase, device_id, started_at, round_no, client_uuid, assigned_to, created_at, created_by, is_sample)
+       VALUES (?, ?, ?, ?, ?, 'in_progress', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(id, eventId, (tpl && tpl.area_id) || payload.area_id || null, title, phase.value, phase.value, deviceId || null, now, roundNo, payload.client_uuid || null, user.id, now, user.id, sample)
   ];
   const createdItems = [];
   const sourceItems = tplItems.length ? tplItems : (Array.isArray(payload.items) ? payload.items : []);
@@ -493,7 +494,7 @@ async function createChecklistRun(env, user, request, payload, deviceId) {
   await env.DB.batch(stmts);
   const checklist = await env.DB.prepare("SELECT * FROM checklists WHERE id = ?").bind(id).first();
   const items = (await env.DB.prepare("SELECT * FROM checklist_items WHERE checklist_id = ? ORDER BY sort_order ASC").bind(id).all()).results || [];
-  return { checklist: { ...checklist, items }, entity_id: id };
+  return { checklist: { ...checklist, items }, items, entity_id: id };
 }
 
 async function patchChecklistItemOp(env, user, request, itemId, payload, deviceId) {
@@ -507,7 +508,8 @@ async function patchChecklistItemOp(env, user, request, itemId, payload, deviceI
     return { error: "This checklist has been signed off and cannot be edited by staff.", status: 403 };
   }
   const done = payload.done !== undefined ? (payload.done ? 1 : 0) : item.done;
-  const note = payload.note !== undefined ? String(payload.note || "").trim().slice(0, 1000) : (item.note || "");
+  const rawNote = payload.notes !== undefined ? payload.notes : payload.note;
+  const note = rawNote !== undefined ? String(rawNote || "").trim().slice(0, 1000) : (item.notes || "");
   if (done === 1 && Number(item.requires_photo) === 1) {
     const att = await env.DB.prepare(
       "SELECT id FROM attachments WHERE entity = 'checklist_item' AND entity_id = ? LIMIT 1"
@@ -522,7 +524,7 @@ async function patchChecklistItemOp(env, user, request, itemId, payload, deviceI
   const sample = item.is_sample || emSample(user);
   await env.DB.batch([
     env.DB.prepare(
-      "UPDATE checklist_items SET done = ?, note = ?, done_by = ?, done_at = ?, device_id = ?, client_uuid = COALESCE(?, client_uuid), updated_at = ? WHERE id = ?"
+      "UPDATE checklist_items SET done = ?, notes = ?, done_by = ?, done_at = ?, device_id = ?, client_uuid = COALESCE(?, client_uuid), updated_at = ? WHERE id = ?"
     ).bind(done, note, doneBy, doneAt, deviceId || item.device_id || null, payload.client_uuid || null, now, itemId),
     auditStmt(env, user, "update", "checklist_items", itemId, `done=${done}${note ? ` note=${note.slice(0, 80)}` : ""}${deviceId ? ` dev=${deviceId}` : ""}`, request, sample)
   ]);
