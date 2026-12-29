@@ -210,12 +210,30 @@ if (ownerToken) {
     check("owner per-event profit", true, "no events to probe");
   }
 
-  const existingEvents = await request("/api/events?limit=200", { token: ownerToken });
-  const usedDates = new Set(((existingEvents.data && existingEvents.data.events) || []).map((event) => event.date));
-  let raceDate = "2028-08-19";
-  for (let offset = 0; usedDates.has(raceDate) && offset < 365; offset++) {
-    raceDate = new Date(Date.UTC(2028, 7, 20 + offset)).toISOString().slice(0, 10);
+  // Search a bounded future range, including all venues, and also avoid dates of other quotes.
+  const year = new Date().getUTCFullYear() + 2;
+  let raceDate = "";
+  for (let y = year; y < year + 5 && !raceDate; y++) {
+    const [existingEvents, existingQuotes] = await Promise.all([
+      request(`/api/events?from=${y}-01-01&to=${y}-12-31&limit=500`, { token: ownerToken }),
+      request("/api/quotes", { token: ownerToken })
+    ]);
+    if (existingEvents.status !== 200 || existingQuotes.status !== 200) break;
+    const eventRows = (existingEvents.data && existingEvents.data.events) || [];
+    if (eventRows.length >= 500) continue;
+    const usedDates = new Set(eventRows.map((event) => event.date));
+    for (const q of (existingQuotes.data && existingQuotes.data.quotes) || []) {
+      if (q.event_date) usedDates.add(q.event_date);
+    }
+    for (let offset = 0; offset < 365; offset++) {
+      const candidate = new Date(Date.UTC(y, 0, 1 + offset)).toISOString().slice(0, 10);
+      if (!usedDates.has(candidate)) {
+        raceDate = candidate;
+        break;
+      }
+    }
   }
+  if (!raceDate) fail("Could not find a free date for the quote acceptance race.");
   const quote = await request("/api/quotes", { method: "POST", token: ownerToken, body: {
     client_name: `SAMPLE Smoke Accept ${stamp}`,
     event_date: raceDate,

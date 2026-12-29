@@ -103,6 +103,7 @@ async function login(email, password) {
 
 async function logout(token) {
   if (!token) return;
+  loggedOutTokens.add(token);
   await fetch(`${API}/api/auth/logout`, {
     method: "POST",
     headers: { Origin: ORIGIN, Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
@@ -153,11 +154,44 @@ function isBenignConsole(text) {
   return /The Content Security Policy directive 'frame-ancestors' is ignored when delivered via a <meta> element/i.test(text || "");
 }
 
+const loggedOutTokens = new Set();
+const errorFlushers = new WeakMap();
+
 function attachErrorCollectors(page, bucket) {
+  const unauthorized = [];
+  const pending = [];
+  page.on("response", (res) => {
+    if (res.status() !== 401) return;
+    const headers = res.request().headers() || {};
+    const auth = headers.authorization || headers.Authorization || "";
+    const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+    const ignored = Boolean(token && loggedOutTokens.has(token) && res.url().startsWith(API + "/api/"));
+    unauthorized.push({ ignored, used: false });
+  });
+  // Keep this list for the extra headers Chrome sends but may omit from request events.
   page.on("pageerror", (err) => bucket.push(`pageerror: ${err && err.message ? err.message : err}`));
   page.on("console", (msg) => {
-    if (msg.type() === "error" && !isBenignConsole(msg.text())) bucket.push(`console: ${msg.text()}`);
+    if (msg.type() !== "error" || isBenignConsole(msg.text())) return;
+    const text = `console: ${msg.text()}`;
+    if (/Failed to load resource:.*\b401\b/.test(msg.text())) pending.push(text);
+    else bucket.push(text);
   });
+  errorFlushers.set(bucket, () => {
+    while (pending.length) {
+      const text = pending.shift();
+      // Unconfirmed or current-session 401s always remain errors.
+      let match = unauthorized.find((r) => !r.used && !r.ignored);
+      if (!match) match = unauthorized.find((r) => !r.used && r.ignored);
+      if (match) match.used = true;
+      if (match && match.ignored) {
+        console.log("INFO  ignored 401 from a previous role's logged-out session");
+      } else bucket.push(text);
+    }
+  });
+}
+
+function flushErrors(bucket) {
+  errorFlushers.get(bucket)?.();
 }
 
 function portalUrl(commit) {
@@ -242,6 +276,12 @@ try {
     }, session);
     await page.goto(portalUrl(commit) + "#/dashboard", { waitUntil: "networkidle0", timeout: 45000 }).catch(() => {});
     await sleep(1200);
+    flushErrors(errors);
+    const booted = await page.evaluate(() => {
+      const app = document.querySelector("#app-screen");
+      return Boolean(app && !app.hidden);
+    });
+    if (!booted) errors.push("signed-in portal did not appear");
     if (errors.length) {
       check(`${role} boot`, false, errors.slice(0, 3).join(" | "));
       await page.close();
@@ -270,6 +310,7 @@ try {
     }
 
     for (const route of ROUTES[role]) {
+      flushErrors(errors);
       const before = errors.length;
       await page.evaluate((hash) => { window.location.hash = hash; }, `#/${route}`);
       await sleep(2000);
@@ -283,6 +324,7 @@ try {
           hasLogin: !!(login && !login.hidden && document.querySelector("[data-login-form]"))
         };
       });
+      flushErrors(errors);
       const newErrors = errors.slice(before);
       const crash = /clockCard is not defined|panel is not defined|Could not load this page|Unexpected token|is not defined/i.test(body.text);
       const blocked = role === "owner" && (route === "accounting" || route === "settings") && /Owner only/i.test(body.text) && body.text.length < 400;

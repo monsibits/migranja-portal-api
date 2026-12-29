@@ -1031,6 +1031,12 @@ async function handleSyncBatch(request, env, user) {
     } catch (err) {
       out = { error: err.message || "Sync operation failed.", status: 500 };
     }
+    if (out.superseded && ["checklist_item", "run_sheet_step", "incident", "arrival"].includes(entity)) {
+      const changedAt = clientChangedAt(payload, payload.__op);
+      if (Date.parse(changedAt) < Date.now() - MAX_SYNC_AGE_MS) {
+        out = { skip_reason: "expired", changed_at: changedAt, ...out };
+      }
+    }
     if (out.error) {
       resultSlots.push({ index, row: { client_uuid: clientUuid, ok: false, status: out.status || 400, error: out.error } });
       continue;
