@@ -1587,7 +1587,7 @@ async function createEvent(request, env, user) {
     env.DB.prepare(
       `INSERT INTO events (id, date, client, title, type, package, pax, venue, status, fee, deposit, created_at, created_by, is_sample)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`
-    ).bind(id, ev.date, ev.client, ev.title, ev.type, ev.package || "", ev.pax, ev.venue, ev.status, ev.fee, ev.deposit, isoNow(), user.id),
+    ).bind(id, ev.date, ev.client, ev.title, ev.type, ev.package || "", ev.pax, ev.venue, ev.status, ev.fee ?? null, ev.deposit ?? null, isoNow(), user.id),
     auditStmt(env, user, "create", "events", id, `${ev.date} ${ev.client}`, request)
   ]);
   const event = await env.DB.prepare(`${eventsFromSql(user.role)} WHERE e.id = ?`).bind(id).first();
@@ -2533,7 +2533,8 @@ async function exportReport(url, env, request, user) {
     inventory: user.role === "owner" || user.role === "admin",
     housekeeping: user.role === "owner" || user.role === "admin"
   };
-  if (!allow[table]) return json({ error: "Please pick a report you can download." }, 400, request);
+  if (Object.hasOwn(allow, table) && !allow[table]) return deny(request);
+  if (!Object.hasOwn(allow, table) || !allow[table]) return json({ error: "Please pick a report you can download." }, 400, request);
   const includeSample = await exportIncludesSample(env, request);
   const sampleFilter = includeSample ? "" : " AND IFNULL(is_sample,0)=0";
   const attSampleFilter = includeSample ? "" : " AND IFNULL(attendance.is_sample,0)=0";

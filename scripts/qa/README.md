@@ -28,3 +28,9 @@ Preview smoke tests read `.sample-staff-preview`; live smoke tests read `.sample
 - `accounting-regression-tests.mjs`: offline comparison with the reports before Phase 2, using in-memory SQLite (Node with `node:sqlite`).
 - `accounting-preview-tests.mjs`: existing event income alongside POS sales on preview. Run when no other tests are writing to preview.
 - `phase2-b28-tests.mjs`: B28 test-target and live-isolation checks. Optionally verifies saved regression results and read-only live count snapshots with `--results=<dir> --before=<file> --after=<file>`.
+
+## Cleanup and QA fixes
+
+- `phase2-fixes-tests.mjs`: Admin event creation, invalid test markers and export permissions.
+- `phase2-cleanup-css-tests.mjs`: offline checks for shift-consistent cleanup and portal CSS. The CSS check reads `/workspace/migranja-refresh` or `SITE_REPO`.
+- `scripts/cleanup/preserve-pos-shifts.mjs`: used by the preview cleanup to keep or delete each POS shift together with all its sales and ledger entries.

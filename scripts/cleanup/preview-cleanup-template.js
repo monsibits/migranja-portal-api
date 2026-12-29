@@ -1,0 +1,340 @@
+async () => {
+// Conservative cleanup: retain a POS shift and every related financial record together.
+// data[table] contains rows with __rid; selected[table] is a Set of row ids marked for deletion.
+function preserveWholePosData(data, selected, references = () => [], never = new Set()) {
+  const retained = [];
+  const rows = (t) => data[t] || [];
+  const key = (t) => t === "attachment_blobs" ? "attachment_id" : t === "event_details" ? "event_id" : "id";
+  const isDeleted = (t, r) => Boolean(selected[t]?.has(r.__rid));
+  const index = {};
+  for (const t of Object.keys(data)) index[t] = new Map(rows(t).map((r) => [r[key(t)], r]));
+
+  // Union-find groups connect sales, their children, shifts and later-shift reversals.
+  const parent = new Map();
+  const nodeKey = (t, r) => `${t}:${r.__rid}`;
+  const nodes = new Map();
+  const find = (x) => {
+    if (!parent.has(x)) parent.set(x, x);
+    let root = x;
+    while (parent.get(root) !== root) root = parent.get(root);
+    while (parent.get(x) !== root) { const next = parent.get(x); parent.set(x, root); x = next; }
+    return root;
+  };
+  const union = (a, b) => { if (a && b) parent.set(find(a), find(b)); };
+  const get = (t, id) => {
+    if (id == null) return null;
+    const r = index[t]?.get(id);
+    return r ? nodeKey(t, r) : null;
+  };
+  const posTables = ["pos_shifts", "pos_sales", "pos_sale_lines", "pos_payments", "pos_void_requests", "pos_ledger", "pos_reviews"];
+  for (const t of posTables) for (const r of rows(t)) nodes.set(nodeKey(t, r), { t, r });
+  for (const t of posTables) for (const r of rows(t)) {
+    const me = nodeKey(t, r);
+    if (t !== "pos_shifts") union(me, get("pos_shifts", r.shift_id));
+    if (["pos_sale_lines", "pos_payments", "pos_void_requests"].includes(t)) union(me, get("pos_sales", r.sale_id));
+    if (t === "pos_ledger" && r.source_type === "pos_sale") union(me, get("pos_sales", r.source_id));
+    if (t === "pos_sales") union(me, get("pos_sales", r.replaces_sale_id));
+    if (t === "pos_reviews" && !r.shift_id) {
+      union(me, get("pos_sales", r.entity_id));
+      union(me, get("pos_sale_lines", r.entity_id));
+    }
+  }
+  for (const r of rows("inventory_moves")) {
+    for (const [prefix, t] of [["p2v-", "pos_sale_lines"], ["p2-", "pos_sale_lines"], ["sc-", "stock_count_lines"]]) {
+      if (typeof r.id === "string" && r.id.startsWith(prefix)) {
+        const target = get(t, r.id.slice(prefix.length));
+        if (target) {
+          const me = nodeKey("inventory_moves", r);
+          nodes.set(me, { t: "inventory_moves", r });
+          union(me, target);
+        }
+        break;
+      }
+    }
+  }
+  const groups = new Map();
+  for (const [k, v] of nodes) {
+    const root = find(k);
+    if (!groups.has(root)) groups.set(root, []);
+    groups.get(root).push(v);
+  }
+  const keep = (t, r, reason) => {
+    if (!isDeleted(t, r)) return false;
+    selected[t].delete(r.__rid);
+    retained.push({ table: t, id: r[key(t)], reason });
+    return true;
+  };
+
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const group of groups.values()) {
+      if (group.some(({ t, r }) => !isDeleted(t, r))) {
+        for (const { t, r } of group) {
+          if (keep(t, r, "retained together with its POS shift or sale")) changed = true;
+        }
+      }
+    }
+    for (const t of Object.keys(data)) {
+      if (never.has(t)) continue;
+      for (const r of rows(t)) {
+        if (isDeleted(t, r)) continue;
+        for (const [p, value] of references(t, r)) {
+          const parentRow = index[p]?.get(value);
+          if (parentRow && keep(p, parentRow, `retained ${t} ${r[key(t)]} refers to it`)) changed = true;
+        }
+      }
+    }
+    for (const t of ["phase2_allocations", "pos_ledger"]) for (const r of rows(t)) {
+      const payment = t === "phase2_allocations" ? r.payment_id : r.source_type === "event_payment" ? r.source_id : null;
+      const p = payment != null ? index.payments?.get(payment) : null;
+      if (p && !isDeleted("payments", p) && keep(t, r, "event payment retained")) changed = true;
+    }
+    for (const r of rows("phase2_allocations")) {
+      const schedule = index.payment_schedule?.get(r.schedule_id);
+      if (schedule && !isDeleted("payment_schedule", schedule) && keep("phase2_allocations", r, "payment schedule retained")) changed = true;
+    }
+    for (const t of ["phase2_schedule", "phase2_payment_meta"]) for (const r of rows(t)) {
+      const schedule = index.payment_schedule?.get(t === "phase2_schedule" ? r.id : r.schedule_id);
+      if (schedule && !isDeleted("payment_schedule", schedule) && keep(t, r, "payment schedule retained")) changed = true;
+    }
+    for (const r of rows("phase2_idempotency")) {
+      for (const t of ["pos_items", "pos_sales", "pos_shifts", "payments", "stock_counts"]) {
+        const result = index[t]?.get(r.result_id);
+        if (result && !isDeleted(t, result) && keep("phase2_idempotency", r, "result retained")) changed = true;
+      }
+    }
+  }
+  return retained;
+}
+
+function assertWholePosData(data, selected) {
+  const check = Object.fromEntries(Object.entries(selected).map(([t, s]) => [t, new Set(s)]));
+  const changed = preserveWholePosData(data, check, () => [], new Set());
+  if (changed.length) throw new Error(`Cleanup would split POS records: ${changed[0].table} ${changed[0].id}`);
+}
+
+const dryRun = true;
+const approved = null;
+const known = __KNOWN__;
+const db='/accounts/af45fd02cca93e389ba413f60638ebb9/d1/database/0511bc3e-ed3b-433d-a48f-afb18f34e681/query';
+const exec=async(sql,params=[])=>{
+ const r=await cloudflare.request({method:'POST',path:db,body:{sql,params}});
+ if(!r.success)throw new Error(JSON.stringify(r.errors));
+ return r.result[0];
+};
+const q=async(sql,params=[])=>(await exec(sql,params)).results;
+const meta=await q("SELECT name,sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY name");
+const tables=meta.map(r=>r.name);
+const never=new Set(['audit_log','devices','sessions','users','pos_devices','pos_device_sessions','pos_counters','d1_migrations','app_settings','setup_tokens','export_tokens','rate_limits','staff_profiles']);
+const skip=new Set(['sessions','setup_tokens','export_tokens','rate_limits','d1_migrations']);
+const data={},cols={},fks={};
+for(const t of tables){
+ if(skip.has(t))continue;
+ const info=await q(`PRAGMA table_info("${t}")`);
+ cols[t]=info.map(c=>c.name);
+ fks[t]=await q(`PRAGMA foreign_key_list("${t}")`);
+ const readable=cols[t].filter(c=>!/password|token|secret|salt/i.test(c)&&!(t==='attachment_blobs'&&c==='data_base64'));
+ data[t]=await q(`SELECT rowid AS __rid,${readable.map(c=>`"${c}"`).join(',')} FROM "${t}"`);
+}
+const key=t=>t==='attachment_blobs'?'attachment_id':t==='event_details'?'event_id':t==='staff_profiles'?'user_id':'id';
+const ident=(t,r)=>r[key(t)];
+const selected=Object.fromEntries(Object.keys(data).map(t=>[t,new Set()]));
+const add=(t,r)=>{if(!never.has(t)&&selected[t])selected[t].add(r.__rid);};
+const rows=t=>data[t]||[];
+const sel=t=>rows(t).filter(r=>selected[t].has(r.__rid));
+const ids=t=>new Set(sel(t).map(r=>ident(t,r)));
+// Only runs recorded by this round belong to this cleanup. QA may use the same marker format.
+const allowedRuns=new Set(known.runs);
+const allowedBrowsers=new Set(known.browsers);
+const marker={test(v){return /^p2qa-\d{13}-[a-f0-9]{4}$/.test(v)&&allowedRuns.has(v);}};
+const legacy={test(v){const m=String(v).match(/^(p2qa-\d{13}-[a-f0-9]{4})(?: |$)/);return Boolean(m&&allowedRuns.has(m[1]));}};
+const browser={test(v){return /^qa-p2-browser-\d{13}$/.test(v)&&allowedBrowsers.has(v);}};
+const protectedRe=/QA-RACE|QA-ROLE|QA bad time|QA2|Kiya|<script|onerror\s*=|<img|javascript:/i;
+const uncertain=[];
+
+for(const t of Object.keys(data)){
+ if(never.has(t)||!cols[t].includes('test_run'))continue;
+ for(const r of rows(t))if(marker.test(r.test_run||'')&&r.is_sample===1)add(t,r);
+}
+
+// Browser tests used dedicated device identifiers.
+for(const t of ['pos_shifts','pos_sales'])for(const r of rows(t)){
+ if(!r.test_run&&r.is_sample===1&&browser.test(r.device_id||''))add(t,r);
+}
+
+for(const r of rows('quotes'))if(known.quotes[r.id]&&known.quotes[r.id]===r.client_name)add('quotes',r);
+for(const r of rows('hk_templates'))if(known.templates[r.id]&&known.templates[r.id]===r.name)add('hk_templates',r);
+
+const adminUser=rows('users').find(u=>u.id===known.adminId&&u.role==='admin');
+const owner=rows('users').find(u=>u.email==='qa-owner@sample.invalid');
+for(const e of rows('events')){
+ if(!known.events[e.id]||known.events[e.id]!==e.title)continue;
+ const regular=/^SAMPLE · Automated regression (today|tomorrow) \d{13}-[a-f0-9]{4}$/.test(e.title)&&e.client==='SAMPLE · Automated regression client';
+ const admin=/^SAMPLE · p2qa-\d{13}-[a-f0-9]{4} admin event$/.test(e.title)&&legacy.test(e.client||'')&&adminUser&&e.created_by===adminUser.id;
+ if(admin){add('events',e);continue;}
+ const accounting=/^SAMPLE · p2qa-\d{13}-[a-f0-9]{4} accounting$/.test(e.title)&&legacy.test(e.client||'');
+ if((regular||accounting)&&owner&&e.created_by===owner.id)add('events',e);
+ else uncertain.push({table:'events',id:e.id,reason:'fixture markers did not all match'});
+}
+for(const qt of sel('quotes'))for(const e of rows('events')){
+ if(e.quote_id===qt.id&&e.title===qt.client_name+' event')add('events',e);
+}
+
+for(const r of rows('contracts')){
+ if(r.is_sample===1&&legacy.test(r.client_name||''))add('contracts',r);
+ else if(ids('quotes').has(r.quote_id)&&(!r.event_id||ids('events').has(r.event_id)))add('contracts',r);
+}
+for(const r of rows('inventory_items'))if(r.is_sample===1&&legacy.test(r.name||''))add('inventory_items',r);
+
+const p2payments=new Set(sel('phase2_payment_meta').map(r=>r.id));
+for(const l of sel('pos_ledger'))if(l.source_type==='event_payment')p2payments.add(l.source_id);
+for(const r of rows('payments')){
+ const contracts=ids('contracts'),events=ids('events'),quotes=ids('quotes');
+ const consistent=(!r.event_id||events.has(r.event_id)||sel('contracts').some(c=>c.id===r.contract_id&&c.event_id===r.event_id))&&(!r.contract_id||contracts.has(r.contract_id));
+ const direct=r.is_sample===1&&(legacy.test(r.client_name||'')||marker.test(r.notes||'')||p2payments.has(r.id));
+ const quoted=quotes.has(r.quote_id)&&(!r.event_id||events.has(r.event_id));
+ if((direct&&consistent)||quoted)add('payments',r);
+ else if(direct||events.has(r.event_id)||contracts.has(r.contract_id))uncertain.push({table:'payments',id:r.id,reason:'payment links were not all test records'});
+}
+for(const r of rows('expenses'))if(r.is_sample===1&&marker.test(r.notes||'')&&r.payee===r.notes&&ids('events').has(r.event_id))add('expenses',r);
+
+const E=ids('events'),Q=ids('quotes'),C=ids('contracts');
+for(const t of ['checklists','run_sheet_steps','incidents','event_arrivals','event_details'])for(const r of rows(t))if(E.has(r.event_id))add(t,r);
+for(const r of rows('checklist_items'))if(ids('checklists').has(r.checklist_id))add('checklist_items',r);
+for(const r of rows('quote_lines'))if(Q.has(r.quote_id))add('quote_lines',r);
+for(const r of rows('payment_schedule'))if(E.has(r.event_id)||C.has(r.contract_id)||ids('phase2_schedule').has(r.id))add('payment_schedule',r);
+for(const r of rows('hk_template_items'))if(ids('hk_templates').has(r.template_id))add('hk_template_items',r);
+
+for(const r of rows('pos_sale_lines'))if(!r.test_run&&r.is_sample===1&&ids('pos_sales').has(r.sale_id))add('pos_sale_lines',r);
+for(const t of ['pos_payments','pos_void_requests'])for(const r of rows(t))if(!r.test_run&&r.is_sample===1&&ids('pos_sales').has(r.sale_id))add(t,r);
+for(const r of rows('pos_ledger'))if(!r.test_run&&r.is_sample===1&&((r.source_type==='pos_sale'&&ids('pos_sales').has(r.source_id))||(r.source_type==='event_payment'&&ids('payments').has(r.source_id))))add('pos_ledger',r);
+for(const r of rows('pos_reviews'))if(!r.test_run&&r.is_sample===1&&browser.test(r.device_id||'')&&(!r.shift_id||ids('pos_shifts').has(r.shift_id)))add('pos_reviews',r);
+const browserIds=new Set();
+for(const t of ['pos_shifts','pos_sales','pos_sale_lines','pos_payments','pos_void_requests'])for(const r of sel(t))if(!r.test_run)browserIds.add(r.id);
+for(const r of rows('pos_devices'))if(browser.test(r.id))browserIds.add(r.id);
+for(const r of rows('phase2_idempotency'))if(!r.test_run&&r.is_sample===1&&browserIds.has(r.result_id))add('phase2_idempotency',r);
+
+const moves=new Set();
+for(const r of sel('pos_sale_lines')){moves.add('p2-'+r.id);moves.add('p2v-'+r.id);}
+for(const r of sel('stock_count_lines'))moves.add('sc-'+r.id);
+for(const r of rows('inventory_moves'))if(r.is_sample===1&&moves.has(r.id)&&ids('inventory_items').has(r.item_id))add('inventory_moves',r);
+
+const targets={
+ event:E,checklist:ids('checklists'),checklist_item:ids('checklist_items'),
+ run_sheet_step:ids('run_sheet_steps'),incident:ids('incidents'),arrival:ids('event_arrivals')
+};
+for(const a of rows('attachments')){
+ const linked=Boolean(targets[a.entity]&&targets[a.entity].has(a.entity_id));
+ if(E.has(a.event_id)&&linked)add('attachments',a);
+ else if(E.has(a.event_id)||linked)uncertain.push({table:'attachments',id:a.id,reason:'event and target do not both match test fixtures'});
+}
+for(const r of rows('attachment_blobs'))if(ids('attachments').has(r.attachment_id))add('attachment_blobs',r);
+
+const entityIds=new Set(['checklists','checklist_items','run_sheet_steps','incidents','event_arrivals','attachments'].flatMap(t=>[...ids(t)]));
+const childUuids=new Set(['checklists','checklist_items','run_sheet_steps','incidents','event_arrivals','attachments'].flatMap(t=>sel(t).map(r=>r.client_uuid).filter(Boolean)));
+const tracedSync=new Map(known.sync.map(s=>[s.uuid,s.device]));
+for(const r of rows('sync_ops')){
+ if(entityIds.has(r.entity_id)||childUuids.has(r.client_uuid))add('sync_ops',r);
+ else if(tracedSync.has(r.client_uuid)&&(!r.device_id||r.device_id===tracedSync.get(r.client_uuid))){
+  // Keep failed or rejected test operations only when they still point at another retained record.
+  if(!r.entity_id||E.has(r.entity_id))add('sync_ops',r);
+  else uncertain.push({table:'sync_ops',id:r.id,reason:'traced sync operation refers to a retained or missing record'});
+ }
+}
+
+// Relationships used to avoid leaving retained records pointing at deleted parents.
+const logical={
+ event_id:'events',quote_id:'quotes',contract_id:'contracts',checklist_id:'checklists',
+ sale_id:'pos_sales',shift_id:null,inventory_item_id:'inventory_items',payment_id:'payments'
+};
+const entityTables={event:'events',events:'events',checklist:'checklists',checklists:'checklists',checklist_item:'checklist_items',run_sheet_step:'run_sheet_steps',incident:'incidents',incidents:'incidents',arrival:'event_arrivals',attachment:'attachments',pos_sale:'pos_sales'};
+function references(t,r){
+ const out=[];
+ const put=(parent,value)=>{if(parent&&value!=null&&value!==''&&data[parent])out.push([parent,value]);};
+ for(const f of (fks[t]||[]))put(f.table,r[f.from]);
+ for(const [c,p] of Object.entries(logical))if(p&&r[c]!=null)put(p,r[c]);
+ if(['pos_sales','pos_ledger','pos_reviews'].includes(t))put('pos_shifts',r.shift_id);
+ if(t==='pos_sales')put('pos_sales',r.replaces_sale_id);
+ if(t==='pos_sale_lines'){put('pos_items',r.item_id);put('pos_catalog_versions',r.version_id);}
+ if(t==='pos_catalog_versions')put('pos_items',r.item_id);
+ if(t==='pos_ledger')put(r.source_type==='pos_sale'?'pos_sales':r.source_type==='event_payment'?'payments':null,r.source_id);
+ if(t==='phase2_schedule')put('payment_schedule',r.id);
+ if(['phase2_allocations','phase2_payment_meta'].includes(t))put('payment_schedule',r.schedule_id);
+ if(t==='stock_count_lines')put('stock_counts',r.count_id);
+ if(t==='attachments')put(entityTables[r.entity],r.entity_id);
+ if(['inventory_moves','pos_items'].includes(t))put('inventory_items',r.item_id);
+ if(t==='pos_reviews'){
+  for(const p of ['pos_sales','pos_sale_lines','inventory_items','pos_items','pos_shifts','stock_counts','payments'])put(p,r.entity_id);
+ }
+ return out;
+}
+const isProtected=(t,r)=>{
+ if(protectedRe.test(JSON.stringify(r)))return true;
+ const seeds=['hk-reyes-pre','hk-reyes-post','hk-bau-pre','hk-men-pre'];
+ // A marked POS test sale may refer to a seed event; deleting that sale does not change the seed event.
+ if(t==='pos_sales'&&r.is_sample===1&&(marker.test(r.test_run||'')||browser.test(r.device_id||'')))return false;
+ return (t==='checklists'&&seeds.includes(r.id))||seeds.includes(r.checklist_id)||['evt-em-today','evt-em-tomorrow'].includes(r.event_id);
+};
+const retained=[];
+for(const t of Object.keys(selected))for(const r of sel(t))if(isProtected(t,r)){
+ selected[t].delete(r.__rid);
+ retained.push({table:t,id:ident(t,r),reason:'protected QA or XSS data'});
+}
+// Keep browser sales whose lines contain the preserved XSS text, so the sale remains intact.
+retained.push(...preserveWholePosData(data,selected,references,never));
+assertWholePosData(data,selected);
+
+// Order children before parents.
+const order=['phase2_idempotency','phase2_allocations','phase2_payment_meta','phase2_schedule','pos_ledger','pos_void_requests','pos_reviews','pos_payments','pos_sale_lines','pos_sales','pos_shifts','stock_count_lines','stock_counts','inventory_moves','pos_catalog_versions','pos_items','inventory_items','phase2_assertions','attachment_blobs','attachments','sync_ops','checklist_items','checklists','run_sheet_steps','incidents','event_arrivals','event_details','expenses','payment_schedule','payments','contracts','quote_lines','events','quotes','hk_template_items','hk_templates'];
+for(const t of Object.keys(selected))if(selected[t].size&&!order.includes(t))throw new Error('No deletion order for '+t);
+
+const manifest=Object.fromEntries(order.filter(t=>selected[t]?.size).map(t=>[t,sel(t).map(r=>ident(t,r)).sort()]));
+const counts=Object.fromEntries(Object.entries(manifest).map(([t,a])=>[t,a.length]));
+const total=Object.values(counts).reduce((a,b)=>a+b,0);
+const preserved={
+ xssItems:rows('pos_items').filter(r=>/<img|onerror\s*=|<script/i.test(r.name||'')).map(r=>({id:r.id,selected:selected.pos_items.has(r.__rid)})),
+ seedChecklists:rows('checklists').filter(r=>['hk-reyes-pre','hk-reyes-post','hk-bau-pre','hk-men-pre'].includes(r.id)).map(r=>({id:r.id,selected:selected.checklists.has(r.__rid)})),
+ auditRows:rows('audit_log').length
+};
+for(const t of Object.keys(selected)){
+ if(never.has(t)&&selected[t].size)throw new Error('Forbidden table '+t);
+ for(const r of sel(t))if(isProtected(t,r))throw new Error('Protected row selected '+t);
+}
+const leftovers={
+ testPosDevices:rows('pos_devices').filter(r=>marker.test(r.test_run||'')||browser.test(r.id)).length,
+ testPosDeviceSessions:rows('pos_device_sessions').filter(r=>marker.test(r.test_run||'')||browser.test(r.device_id||'')).length,
+ unselectedPhase2:Object.fromEntries(Object.keys(data).filter(t=>cols[t].includes('test_run')).map(t=>[t,rows(t).filter(r=>!selected[t].has(r.__rid)).length]).filter(([,n])=>n))
+};
+if(dryRun)return {counts,total,retained,uncertain,preserved,leftovers,events:sel('events').map(e=>e.title),digest:await digest(manifest)};
+if(!approved||approved!==await digest(manifest))throw new Error('Cleanup selection differs from the reviewed dry run');
+
+const deleted={},errors=[];
+const batch=[],batchTables=[];
+for(const [t,list] of Object.entries(manifest)){
+ if(never.has(t))throw new Error('Forbidden table '+t);
+ const k=key(t);
+ for(let i=0;i<list.length;i+=80){
+  const chunk=list.slice(i,i+80);
+  batch.push({sql:`DELETE FROM "${t}" WHERE "${k}" IN (${chunk.map(()=>'?').join(',')})`,params:chunk});
+  batchTables.push(t);
+ }
+}
+if(batch.length){
+ const r=await cloudflare.request({method:'POST',path:db,body:{batch}});
+ if(!r.success)return {deleted,errors:r.errors||['batch failed']};
+ r.result.forEach((x,i)=>{const t=batchTables[i];deleted[t]=(deleted[t]||0)+(x.meta.changes||0);});
+}
+const after={
+ auditRows:(await q('SELECT count(*) n FROM audit_log'))[0].n,
+ xssItems:(await q("SELECT count(*) n FROM pos_items WHERE name LIKE '%<img%'")).map(r=>r.n)[0],
+ seedChecklists:(await q("SELECT count(*) n FROM checklists WHERE id IN ('hk-reyes-pre','hk-reyes-post','hk-bau-pre','hk-men-pre')"))[0].n,
+ foreignKeyIssues:(await q('PRAGMA foreign_key_check')).length
+};
+return {deleted,total:Object.values(deleted).reduce((a,b)=>a+b,0),errors,after};
+
+async function digest(value){
+ const b=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(value)));
+ return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('');
+}
+}

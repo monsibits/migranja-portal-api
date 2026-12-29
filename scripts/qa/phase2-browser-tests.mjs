@@ -112,7 +112,7 @@ await test("B27 & B31 iPad 768x1024 & 1024x768 usability, touch targets >=44px, 
   }
 });
 
-await test("B26 XSS rendered as text, zero CSP violations, SW mg-portal-shell-v2-p6 caches no API responses", async () => {
+await test("B26 XSS rendered as text, zero CSP violations, SW mg-portal-shell-v2-p7 caches no API responses", async () => {
   const xssTriggered = await page.evaluate(() => Boolean(window.__xss));
   assert(!xssTriggered, "XSS executed!");
   const itemText = await page.textContent("[data-pos-items]");
@@ -131,7 +131,7 @@ await test("B26 XSS rendered as text, zero CSP violations, SW mg-portal-shell-v2
     }
     return { keys, apiCached };
   });
-  assert(swCheck.keys.includes("mg-portal-shell-v2-p6"), `expected mg-portal-shell-v2-p6, got ${JSON.stringify(swCheck.keys)}`);
+  assert(swCheck.keys.includes("mg-portal-shell-v2-p7"), `expected mg-portal-shell-v2-p7, got ${JSON.stringify(swCheck.keys)}`);
   assert(!swCheck.apiCached, "API response found in SW cache!");
 });
 
@@ -159,6 +159,11 @@ await test("B10 & B30 Offline POS checkout, reload offline, auto-sync on reconne
   await page.click("[data-pos-checkout]");
   await page.waitForSelector("[data-sales-slip]", { timeout: 10000 });
   const slipText = await page.textContent("[data-sales-slip]");
+  const modalStyle = await page.locator(".pos-modal-backdrop .mg-modal").evaluate((el) => {
+    const s = getComputedStyle(el);
+    return { background: s.backgroundColor, opacity: s.opacity, color: s.color };
+  });
+  assert(modalStyle.background === "rgb(255, 255, 255)" && modalStyle.opacity === "1", `POS modal is not solid: ${JSON.stringify(modalStyle)}`);
   assert(/Sales slip — not an official receipt/i.test(slipText) && /LOCAL-/i.test(slipText), `offline slip missing labels: ${slipText}`);
   await page.evaluate(() => document.querySelector(".pos-modal-backdrop")?.remove());
 
@@ -178,6 +183,11 @@ await test("B10 & B30 Offline POS checkout, reload offline, auto-sync on reconne
   await page.click("[data-void-req]");
   await page.waitForSelector("[data-void-hint]", { timeout: 10000 });
   const hint = await page.textContent("[data-void-hint]");
+  const voidModalStyle = await page.locator(".pos-modal-backdrop .mg-modal").evaluate((el) => {
+    const s = getComputedStyle(el);
+    return { background: s.backgroundColor, opacity: s.opacity, color: s.color };
+  });
+  assert(voidModalStyle.background === "rgb(255, 255, 255)" && voidModalStyle.opacity === "1", `POS modal is not solid: ${JSON.stringify(voidModalStyle)}`);
   assert(/no line-item voids/i.test(hint) && /whole sale/i && /ring it again/i.test(hint), `void hint missing: ${hint}`);
   await page.evaluate(() => document.querySelector(".pos-modal-backdrop")?.remove());
 
@@ -196,6 +206,109 @@ await test("B26 Logout clears previous user's offline POS data", async () => {
   await page.waitForSelector('input[name="email"]', { timeout: 15000 });
   const dbs = await page.evaluate(async () => (indexedDB.databases ? (await indexedDB.databases()).map((d) => d.name) : []));
   assert(!dbs.some((n) => /mg_event_mode_v2_3f19e8c2/.test(n || "")), `Staff offline DB still present after logout: ${JSON.stringify(dbs)}`);
+});
+
+await test("P2-1 & P2-6 Solid POS modals and readable Recent sales in both iPad orientations", async () => {
+  const ctx = await browser.newContext({ viewport: { width: 768, height: 1024 }, serviceWorkers: "allow" });
+  try {
+    const p = await ctx.newPage();
+    await p.goto(PORTAL, { waitUntil: "domcontentloaded" });
+    await p.fill('input[name="email"]', ownerCred.email);
+    await p.fill('input[name="password"]', ownerCred.password);
+    await p.click('[data-login-form] button[type="submit"]');
+    await p.waitForSelector("#app-screen:not([hidden])", { timeout: 20000 });
+    await p.evaluate((id) => {
+      localStorage.setItem("mg_portal_device_id", id);
+      location.hash = "#/pos";
+    }, `qa-p2-browser-${Date.now()}`);
+    await p.waitForSelector(".pos-recent-sales tbody tr", { timeout: 15000 });
+
+    // Check every custom property used by the loaded stylesheets, including cached offline styles.
+    await p.evaluate(async () => { await navigator.serviceWorker.ready; });
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const ready = await p.evaluate(async () => Boolean(await caches.match("/assets/css/tokens.css")));
+      if (ready) break;
+      await p.waitForTimeout(250);
+    }
+    await p.reload({ waitUntil: "networkidle" });
+    await p.waitForSelector(".pos-recent-sales tbody tr", { timeout: 15000 });
+
+    const inspectVariables = () => p.evaluate(() => {
+      const used = new Set();
+      const missing = [];
+      const root = getComputedStyle(document.documentElement);
+      const walk = (rules) => {
+        for (const rule of rules) {
+          if (rule.style) {
+            for (const m of rule.style.cssText.matchAll(/var\(\s*(--[\w-]+)/g)) used.add(m[1]);
+          }
+          if (rule.cssRules) walk(rule.cssRules);
+        }
+      };
+      const sheets = (list) => {
+        for (const sheet of list) {
+          let rules = [];
+          try { rules = sheet.cssRules; } catch { continue; }
+          for (const rule of rules) if (rule.styleSheet) sheets([rule.styleSheet]);
+          walk(rules);
+        }
+      };
+      sheets([...document.styleSheets]);
+      for (const name of used) if (!root.getPropertyValue(name).trim()) missing.push(name);
+      return missing.sort();
+    });
+
+    const onlineMissing = await inspectVariables();
+    // Some values can be scoped to an element rather than :root.
+    const checkScoped = async (missing) => p.evaluate((names) => names.filter((name) =>
+      ![...document.querySelectorAll("*")].some((el) => getComputedStyle(el).getPropertyValue(name).trim())
+    ), missing);
+    assert((await checkScoped(onlineMissing)).length === 0, `undefined CSS variables online: ${await checkScoped(onlineMissing)}`);
+
+    for (const viewport of [{ width: 768, height: 1024 }, { width: 1024, height: 768 }]) {
+      await p.setViewportSize(viewport);
+      await p.waitForTimeout(200);
+      const layout = await p.locator(".pos-recent-sales").evaluate((wrap) => {
+        const w = wrap.getBoundingClientRect();
+        const card = wrap.closest(".portal-card").getBoundingClientRect();
+        const cells = [...wrap.querySelectorAll("tbody tr")].slice(0, 5).flatMap((r) => [...r.children]);
+        const clipped = cells.filter((c) => {
+          const b = c.getBoundingClientRect();
+          return b.left < w.left - 1 || b.right > w.right + 1 || c.scrollWidth > c.clientWidth + 1;
+        }).map((c) => c.textContent.trim());
+        return {
+          pageOverflow: document.documentElement.scrollWidth > innerWidth,
+          outside: w.left < card.left - 1 || w.right > card.right + 1,
+          overflow: wrap.scrollWidth - wrap.clientWidth,
+          clipped,
+          scrollLeft: wrap.scrollLeft
+        };
+      });
+      assert(!layout.pageOverflow && !layout.outside && layout.overflow <= 1 && layout.clipped.length === 0,
+        `Recent sales layout at ${viewport.width}: ${JSON.stringify(layout)}`);
+    }
+
+    await p.setViewportSize({ width: 768, height: 1024 });
+    const solid = async (label) => {
+      await p.waitForSelector(".pos-modal-backdrop .mg-modal", { timeout: 10000 });
+      const bg = await p.locator(".pos-modal-backdrop .mg-modal").evaluate((el) => getComputedStyle(el).backgroundColor);
+      assert(bg === "rgb(255, 255, 255)", `${label} background: ${bg}`);
+      await p.click("[data-pos-modal-close]");
+    };
+    await p.locator(".pos-recent-sales [data-void-sale]").first().click();
+    await solid("Owner void sale");
+
+    await ctx.setOffline(true);
+    await p.reload({ waitUntil: "domcontentloaded" });
+    await p.waitForSelector("[data-pos-items]", { timeout: 15000 });
+    const offlineMissing = await checkScoped(await inspectVariables());
+    assert(offlineMissing.length === 0, `undefined CSS variables offline: ${offlineMissing}`);
+    const token = await p.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--color-bg").trim());
+    assert(Boolean(token), "brand CSS variables missing offline");
+    await ctx.setOffline(false);
+  } finally {
+    await ctx.close();
+  }
 });
 
 await browser.close();

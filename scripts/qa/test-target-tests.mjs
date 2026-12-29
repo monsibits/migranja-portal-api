@@ -73,7 +73,7 @@ test("preview mode blocks live requests and redirects", () => {
   assert.match(t.args[0], /MAP migranjaevents\.com ~NOTFOUND/);
 });
 test("every test script refuses an unconfirmed live target", () => {
-  for (const file of ["../smoke.mjs", "../ui-smoke.mjs", "./preview-fixtures.mjs", "./phase1-api-tests.mjs", "./phase1-browser-tests.mjs", "./phase1-round1b-tests.mjs", "./phase1-round2-tests.mjs", "./phase1-low-tests.mjs", "./phase2-api-tests.mjs", "./phase2-browser-tests.mjs", "./phase2-b28-tests.mjs", "./accounting-regression-tests.mjs", "./accounting-preview-tests.mjs"]) {
+  for (const file of ["../smoke.mjs", "../ui-smoke.mjs", "./preview-fixtures.mjs", "./phase1-api-tests.mjs", "./phase1-browser-tests.mjs", "./phase1-round1b-tests.mjs", "./phase1-round2-tests.mjs", "./phase1-low-tests.mjs", "./phase2-api-tests.mjs", "./phase2-browser-tests.mjs", "./phase2-b28-tests.mjs", "./accounting-regression-tests.mjs", "./accounting-preview-tests.mjs", "./phase2-fixes-tests.mjs", "./phase2-cleanup-css-tests.mjs"]) {
     const url = pathToFileURL(fileURLToPath(new URL(file, import.meta.url))).href;
     const r = run(["--target=live"], {}, `await import(${JSON.stringify(url)});`);
     assert.equal(r.status, 1, `${file}: ${r.stderr}`);

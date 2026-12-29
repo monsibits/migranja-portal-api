@@ -1572,11 +1572,11 @@ export async function handlePhase2(request, env, user, url) {
     return json({ error: "This request is not allowed from that page." }, 403, request);
   }
   const body = method === "GET" ? {} : ((await readJson(request)) || {});
-  const c = p2Context(request, env, user, url, body);
-  c.demo = await getDemoMode(env, request);
   const parts = path.split("/").filter(Boolean);
 
   try {
+  const c = p2Context(request, env, user, url, body);
+  c.demo = await getDemoMode(env, request);
     // Disallow deletes on financial/POS/stock-count records
     if (method === "DELETE") {
       p2Fail("Completed sales, payments and stock counts cannot be deleted. Use void instead.", 405, "delete_forbidden");
