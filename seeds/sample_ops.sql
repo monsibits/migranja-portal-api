@@ -131,29 +131,11 @@ INSERT OR IGNORE INTO hk_template_items (id, template_id, label, sort_order, is_
   ('hkti-9', 'hkt-daily-rest', 'Restock soap and tissue', 0, 1),
   ('hkti-10', 'hkt-daily-rest', 'Clean sinks and floors', 1, 1);
 
+-- Only seed event checklists when the referenced event exists. The older v1 events are not seeded here.
 INSERT OR IGNORE INTO checklists (id, event_id, area_id, kind, title, assigned_to, due, status, notes, created_at, created_by, is_sample) VALUES
-  ('hk-reyes-pre', 'a11e0008-1111-4aa1-8a01-000000000001', 'area-garden', 'pre', 'SAMPLE · Pre-event, Amore Garden (Reyes)', '5b02d7a9-8e16-4f45-a3c8-9f6d12b4e078', '2026-11-08', 'inspected', 'Completed and checked', '2026-11-07T00:00:00.000Z', '8a6c2d41-1b7e-4c3a-9f11-0d4e8a7b2150', 1),
-  ('hk-reyes-post', 'a11e0008-1111-4aa1-8a01-000000000001', 'area-garden', 'post', 'SAMPLE · Post-event, Amore Garden (Reyes)', '5b02d7a9-8e16-4f45-a3c8-9f6d12b4e078', '2026-11-09', 'done', NULL, '2026-11-08T00:00:00.000Z', '8a6c2d41-1b7e-4c3a-9f11-0d4e8a7b2150', 1),
-  ('hk-bau-pre', 'a11e0005-1212-4aa1-8a01-000000000004', 'area-ballroom', 'pre', 'SAMPLE · Pre-event, Ballroom (Bautista)', '5b02d7a9-8e16-4f45-a3c8-9f6d12b4e078', '2026-12-04', 'pending', NULL, '2026-11-20T00:00:00.000Z', '8a6c2d41-1b7e-4c3a-9f11-0d4e8a7b2150', 1),
-  ('hk-men-pre', 'a11e0012-1212-4aa1-8a01-000000000005', 'area-garden', 'pre', 'SAMPLE · Pre-event, Amore Garden (Mendoza)', '3f19e8c2-6a54-4b80-9d27-c1e5a0b84731', '2026-12-11', 'pending', 'Lights go up the day before', '2026-11-20T00:00:00.000Z', '8a6c2d41-1b7e-4c3a-9f11-0d4e8a7b2150', 1),
   ('hk-daily-today', NULL, 'area-restrooms', 'daily', 'SAMPLE · Daily restrooms', '5b02d7a9-8e16-4f45-a3c8-9f6d12b4e078', '2026-11-26', 'in_progress', NULL, '2026-11-25T00:00:00.000Z', '8a6c2d41-1b7e-4c3a-9f11-0d4e8a7b2150', 1);
 
 INSERT OR IGNORE INTO checklist_items (id, checklist_id, label, done, notes, sort_order, is_sample) VALUES
-  ('hki-1', 'hk-reyes-pre', 'Sweep and mop floors', 1, '', 0, 1),
-  ('hki-2', 'hk-reyes-pre', 'Wipe tables and chairs', 1, '', 1, 1),
-  ('hki-3', 'hk-reyes-pre', 'Check lights and outlets', 1, '', 2, 1),
-  ('hki-4', 'hk-reyes-pre', 'Stage linens and glassware', 1, '', 3, 1),
-  ('hki-5', 'hk-reyes-post', 'Clear leftover food and trash', 1, '', 0, 1),
-  ('hki-6', 'hk-reyes-post', 'Collect linens for laundry', 1, 'Two napkins stained', 1, 1),
-  ('hki-7', 'hk-reyes-post', 'Sweep, mop, and reset chairs', 1, '', 2, 1),
-  ('hki-8', 'hk-reyes-post', 'Note any damage', 1, 'None', 3, 1),
-  ('hki-9', 'hk-bau-pre', 'Sweep and mop floors', 0, '', 0, 1),
-  ('hki-10', 'hk-bau-pre', 'Wipe tables and chairs', 0, '', 1, 1),
-  ('hki-11', 'hk-bau-pre', 'Check lights and outlets', 0, '', 2, 1),
-  ('hki-12', 'hk-bau-pre', 'Stage linens and glassware', 0, '', 3, 1),
-  ('hki-13', 'hk-men-pre', 'Sweep and mop floors', 0, '', 0, 1),
-  ('hki-14', 'hk-men-pre', 'Hang sparkle lights', 0, '', 1, 1),
-  ('hki-15', 'hk-men-pre', 'Stage ceremony chairs', 0, '', 2, 1),
   ('hki-16', 'hk-daily-today', 'Restock soap and tissue', 1, '', 0, 1),
   ('hki-17', 'hk-daily-today', 'Clean sinks and floors', 0, '', 1, 1);
 

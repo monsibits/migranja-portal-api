@@ -377,6 +377,21 @@ async function eventModeOfflineBundle(env, request) {
   }, 200, request);
 }
 
+function findEventModeEvent(env, eventId) {
+  return env.DB.prepare("SELECT id, is_sample FROM events WHERE id = ?").bind(eventId).first();
+}
+
+function parseRunSheetTime(value) {
+  if (value === undefined || value === null || value === "") return { value: "" };
+  if (typeof value !== "string") return { error: "Enter a valid time as HH:MM (00:00 to 23:59)." };
+  const time = value.trim();
+  if (time === "") return { value: "" };
+  if (!/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(time)) {
+    return { error: "Enter a valid time as HH:MM (00:00 to 23:59)." };
+  }
+  return { value: time };
+}
+
 async function generateRunSheetFromTimeline(eventId, request, env, user) {
   const event = await env.DB.prepare("SELECT id, is_sample FROM events WHERE id = ?").bind(eventId).first();
   if (!event) return json({ error: "Event not found." }, 404, request);
@@ -389,6 +404,11 @@ async function generateRunSheetFromTimeline(eventId, request, env, user) {
   const details = await env.DB.prepare("SELECT timeline FROM event_details WHERE event_id = ?").bind(eventId).first();
   const parsed = parseTimelineLines(details && details.timeline);
   if (!parsed.length) return json({ error: "No timeline lines found on this event sheet." }, 400, request);
+  for (const step of parsed) {
+    const time = parseRunSheetTime(step.time);
+    if (time.error) return json({ error: `Timeline step "${step.title}" needs a valid time as HH:MM (00:00 to 23:59).` }, 400, request);
+    step.time = time.value;
+  }
   const now = isoNow();
   const sample = emSample(user) || (event.is_sample ? 1 : 0);
   const stmts = parsed.map((step) => {
@@ -413,7 +433,9 @@ async function applyRunSheetOp(env, user, request, payload, deviceId) {
     const status = payload.status ? vOneOf(payload.status, RUN_SHEET_STATUSES, "status") : { value: existing.status };
     if (status.error) return { error: status.error, status: 400 };
     const title = payload.title !== undefined ? String(payload.title).trim().slice(0, 200) : existing.title;
-    const time = payload.time !== undefined ? String(payload.time).trim().slice(0, 40) : existing.time;
+    const parsedTime = payload.time !== undefined ? parseRunSheetTime(payload.time) : { value: existing.time };
+    if (parsedTime.error) return { error: parsedTime.error, status: 400 };
+    const time = parsedTime.value;
     const owner = payload.owner !== undefined ? String(payload.owner).trim().slice(0, 120) : existing.owner;
     const notes = payload.notes !== undefined ? String(payload.notes).trim().slice(0, 1000) : existing.notes;
     const doneAt = status.value === "done" || status.value === "delayed" ? (payload.done_at || now) : null;
@@ -430,6 +452,11 @@ async function applyRunSheetOp(env, user, request, payload, deviceId) {
   const eventId = String(payload.event_id || "").trim();
   const title = vStr(payload.title, { label: "step title", max: 200 });
   if (!eventId || title.error) return { error: title.error || "event_id is required.", status: 400 };
+  const event = await findEventModeEvent(env, eventId);
+  if (!event) return { error: "Event not found.", status: 404 };
+  const parsedTime = parseRunSheetTime(payload.time);
+  if (parsedTime.error) return { error: parsedTime.error, status: 400 };
+  const stepSample = sample || (event.is_sample ? 1 : 0);
   const id = randomId();
   const status = payload.status && RUN_SHEET_STATUSES.includes(payload.status) ? payload.status : "pending";
   const maxOrder = await env.DB.prepare("SELECT COALESCE(MAX(sort_order), 0) AS m FROM run_sheet_steps WHERE event_id = ?").bind(eventId).first();
@@ -439,11 +466,11 @@ async function applyRunSheetOp(env, user, request, payload, deviceId) {
       `INSERT INTO run_sheet_steps (id, event_id, time, title, owner, status, done_at, done_by, notes, sort_order, client_uuid, device_id, updated_at, created_at, created_by, is_sample)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).bind(
-      id, eventId, String(payload.time || "").trim().slice(0, 40), title.value, String(payload.owner || "").trim().slice(0, 120),
+      id, eventId, parsedTime.value, title.value, String(payload.owner || "").trim().slice(0, 120),
       status, status !== "pending" ? now : null, status !== "pending" ? user.id : null,
-      String(payload.notes || "").trim().slice(0, 1000), order, payload.client_uuid || null, deviceId || null, now, now, user.id, sample
+      String(payload.notes || "").trim().slice(0, 1000), order, payload.client_uuid || null, deviceId || null, now, now, user.id, stepSample
     ),
-    auditStmt(env, user, "create", "run_sheet_steps", id, `${eventId} ${title.value}`, request, sample)
+    auditStmt(env, user, "create", "run_sheet_steps", id, `${eventId} ${title.value}`, request, stepSample)
   ]);
   const step = await env.DB.prepare("SELECT * FROM run_sheet_steps WHERE id = ?").bind(id).first();
   return { step, entity_id: id };
@@ -455,13 +482,13 @@ async function createChecklistRun(env, user, request, payload, deviceId) {
   if (!event) return { error: "Event not found.", status: 404 };
   const phase = vOneOf(String(payload.phase || "walkaround"), CHECKLIST_PHASES, "phase");
   if (phase.error) return { error: phase.error, status: 400 };
-  const templateId = payload.template_id ? String(payload.template_id).trim() : null;
-  let tpl = null;
-  let tplItems = [];
-  if (templateId) {
-    tpl = await env.DB.prepare("SELECT * FROM hk_templates WHERE id = ?").bind(templateId).first();
-    if (!tpl) return { error: "Template not found.", status: 404 };
-    tplItems = (await env.DB.prepare("SELECT * FROM hk_template_items WHERE template_id = ? ORDER BY sort_order ASC").bind(templateId).all()).results || [];
+  const templateId = typeof payload.template_id === "string" ? payload.template_id.trim() : "";
+  if (!templateId) return { error: "Choose a checklist template before starting a checklist.", status: 400 };
+  const tpl = await env.DB.prepare("SELECT * FROM hk_templates WHERE id = ?").bind(templateId).first();
+  if (!tpl) return { error: "Template not found.", status: 404 };
+  const tplItems = (await env.DB.prepare("SELECT * FROM hk_template_items WHERE template_id = ? ORDER BY sort_order ASC").bind(templateId).all()).results || [];
+  if (!tplItems.some((it) => String(it.label || "").trim())) {
+    return { error: "This checklist template has no items. Choose another template or add items to it.", status: 400 };
   }
   const existingRounds = await env.DB.prepare(
     "SELECT COALESCE(MAX(round_no), 0) AS m FROM checklists WHERE event_id = ? AND phase = ?"
@@ -583,7 +610,26 @@ async function createAttachmentOp(env, user, request, payload, deviceId) {
   const sample = emSample(user);
   const ext = mime === "image/png" ? "png" : mime === "image/webp" ? "webp" : "jpg";
   const filename = String(payload.filename || `${entity.value}-${id.slice(0, 8)}.${ext}`).replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 120);
-  const eventId = payload.event_id ? String(payload.event_id).trim() : null;
+  const targetQueries = {
+    event: "SELECT id AS event_id, is_sample FROM events WHERE id = ?",
+    checklist: "SELECT event_id, is_sample FROM checklists WHERE id = ?",
+    checklist_item: "SELECT c.event_id, c.is_sample FROM checklist_items ci JOIN checklists c ON c.id = ci.checklist_id WHERE ci.id = ?",
+    incident: "SELECT event_id, is_sample FROM incidents WHERE id = ?",
+    run_sheet_step: "SELECT event_id, is_sample FROM run_sheet_steps WHERE id = ?",
+    arrival: "SELECT event_id, is_sample FROM event_arrivals WHERE id = ?"
+  };
+  const requestedEventId = payload.event_id ? String(payload.event_id).trim() : null;
+  if (requestedEventId && !(await findEventModeEvent(env, requestedEventId))) {
+    return { error: "Event not found.", status: 404 };
+  }
+  const target = await env.DB.prepare(targetQueries[entity.value]).bind(entityId).first();
+  if (!target) return { error: "The item for this photo was not found.", status: 404 };
+  const eventId = requestedEventId || target.event_id || null;
+  if (requestedEventId && target.event_id && requestedEventId !== target.event_id) {
+    return { error: "The item for this photo belongs to a different event.", status: 400 };
+  }
+  const attachmentEvent = eventId ? await findEventModeEvent(env, eventId) : null;
+  if (eventId && !attachmentEvent) return { error: "Event not found.", status: 404 };
   const baseAtt = { id, filename, mime, is_sample: sample };
   const stored = await savePhotoBlob(env, baseAtt, decoded.bytes, decoded.clean);
   await env.DB.batch([
@@ -608,9 +654,11 @@ async function createIncidentOp(env, user, request, payload, deviceId) {
   const severity = vOneOf(String(payload.severity || "medium"), INCIDENT_SEVERITIES, "severity");
   const detail = vStr(payload.detail, { label: "incident detail", max: 2000 });
   for (const f of [type, severity, detail]) if (f.error) return { error: f.error, status: 400 };
+  const event = await findEventModeEvent(env, eventId);
+  if (!event) return { error: "Event not found.", status: 404 };
   const id = randomId();
   const now = isoNow();
-  const sample = emSample(user);
+  const sample = emSample(user) || (event.is_sample ? 1 : 0);
   await env.DB.batch([
     env.DB.prepare(
       `INSERT INTO incidents (id, event_id, type, severity, detail, status, reported_by, client_uuid, device_id, created_at, created_by, is_sample)
@@ -651,9 +699,11 @@ async function createArrivalOp(env, user, request, payload, deviceId) {
   const name = vStr(payload.name, { label: "name", max: 160 });
   const kind = vOneOf(String(payload.kind || "supplier"), ARRIVAL_KINDS, "kind");
   if (!eventId || name.error || kind.error) return { error: name.error || kind.error || "event_id is required.", status: 400 };
+  const event = await findEventModeEvent(env, eventId);
+  if (!event) return { error: "Event not found.", status: 404 };
   const id = randomId();
   const now = isoNow();
-  const sample = emSample(user);
+  const sample = emSample(user) || (event.is_sample ? 1 : 0);
   const arrivedAt = payload.arrived ? (payload.arrived_at || now) : (payload.arrived_at || null);
   const arrivedBy = arrivedAt ? user.id : null;
   await env.DB.batch([

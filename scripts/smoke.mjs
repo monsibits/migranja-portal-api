@@ -209,9 +209,15 @@ if (ownerToken) {
     check("owner per-event profit", true, "no events to probe");
   }
 
+  const existingEvents = await request("/api/events?limit=200", { token: ownerToken });
+  const usedDates = new Set(((existingEvents.data && existingEvents.data.events) || []).map((event) => event.date));
+  let raceDate = "2028-08-19";
+  for (let offset = 0; usedDates.has(raceDate) && offset < 365; offset++) {
+    raceDate = new Date(Date.UTC(2028, 7, 20 + offset)).toISOString().slice(0, 10);
+  }
   const quote = await request("/api/quotes", { method: "POST", token: ownerToken, body: {
     client_name: `SAMPLE Smoke Accept ${stamp}`,
-    event_date: "2028-08-19",
+    event_date: raceDate,
     venue: "The Nook",
     status: "sent",
     notes: stamp,
@@ -225,11 +231,27 @@ if (ownerToken) {
     const accepts = await Promise.all(Array.from({ length: 6 }, () => request(`/api/quotes/${quoteId}/accept`, { method: "POST", token: ownerToken, body: {} })));
     const ok = accepts.filter((row) => row.status === 200 && row.data && row.data.ok);
     const conflict = accepts.filter((row) => row.status === 409);
-    check("parallel quote accept is atomic", ok.length === 1 && conflict.length === 5, `ok=${ok.length} 409=${conflict.length} other=${accepts.filter((row) => row.status !== 200 && row.status !== 409).map((row) => row.status).join(",")}`);
+    // A later duplicate may return 409, or the existing accepted quote (idempotent 200).
+    const repeat = accepts.filter((row) => row.status === 200 && row.data && !row.data.ok
+      && ok.length === 1 && row.data.quote && row.data.quote.id === quoteId
+      && row.data.quote.status === "accepted" && row.data.eventId === ok[0].data.eventId);
+    check("parallel quote accept is atomic", ok.length === 1 && conflict.length + repeat.length === 5,
+      `ok=${ok.length} 409=${conflict.length} repeated=${repeat.length} other=${accepts.filter((row) => row.status !== 200 && row.status !== 409).map((row) => row.status).join(",")}`);
     const eventId = ok[0] && ok[0].data && ok[0].data.eventId;
     const contractId = ok[0] && ok[0].data && ok[0].data.contractId;
     if (contractId) created.push({ table: "contracts", id: contractId });
     if (eventId) created.push({ table: "events", id: eventId });
+    const [quotesAfter, eventsAfter, contractsAfter] = await Promise.all([
+      request("/api/quotes", { token: ownerToken }),
+      request("/api/events?limit=200", { token: ownerToken }),
+      request("/api/contracts", { token: ownerToken })
+    ]);
+    const saved = ((quotesAfter.data && quotesAfter.data.quotes) || []).find((row) => row.id === quoteId);
+    const linkedEvents = ((eventsAfter.data && eventsAfter.data.events) || []).filter((row) => row.id === (saved && saved.event_id));
+    const linkedContracts = ((contractsAfter.data && contractsAfter.data.contracts) || []).filter((row) => row.quote_id === quoteId);
+    check("parallel quote accept created one booking",
+      Boolean(saved && saved.status === "accepted" && linkedEvents.length === 1 && linkedContracts.length === 1),
+      `events=${linkedEvents.length} contracts=${linkedContracts.length}`);
   }
 
   const raceItem = await request("/api/inventory/items", { method: "POST", token: ownerToken, body: {
@@ -260,7 +282,10 @@ if (ownerToken) {
       ));
       const ok = receives.filter((row) => row.status === 200);
       const conflict = receives.filter((row) => row.status === 409);
-      check("parallel PO receive is atomic", ok.length === 1 && conflict.length === 5, `ok=${ok.length} 409=${conflict.length} other=${receives.filter((row) => row.status !== 200 && row.status !== 409).map((row) => row.status).join(",")}`);
+      // Repeated receives are idempotent and may return the same received order.
+      const consistent = ok.every((row) => row.data && row.data.order && row.data.order.id === poId && row.data.order.status === "received");
+      check("parallel PO receive is atomic", ok.length >= 1 && consistent && conflict.length === 6 - ok.length,
+        `ok=${ok.length} 409=${conflict.length} other=${receives.filter((row) => row.status !== 200 && row.status !== 409).map((row) => row.status).join(",")}`);
       const itemsAfter = await request("/api/inventory/items", { token: ownerToken });
       const row = ((itemsAfter.data && itemsAfter.data.items) || []).find((item) => item.id === itemId);
       check("PO receive added stock once", row && Number(row.qty_on_hand) === 5, `qty=${row && row.qty_on_hand}`);
