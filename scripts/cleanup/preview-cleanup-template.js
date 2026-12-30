@@ -129,14 +129,19 @@ const tables=meta.map(r=>r.name);
 const never=new Set(['audit_log','devices','sessions','users','pos_devices','pos_device_sessions','pos_counters','d1_migrations','app_settings','setup_tokens','export_tokens','rate_limits','staff_profiles']);
 const skip=new Set(['sessions','setup_tokens','export_tokens','rate_limits','d1_migrations']);
 const data={},cols={},fks={};
-for(const t of tables){
- if(skip.has(t))continue;
- const info=await q(`PRAGMA table_info("${t}")`);
- cols[t]=info.map(c=>c.name);
- fks[t]=await q(`PRAGMA foreign_key_list("${t}")`);
- const readable=cols[t].filter(c=>!/password|token|secret|salt/i.test(c)&&!(t==='attachment_blobs'&&c==='data_base64'));
- data[t]=await q(`SELECT rowid AS __rid,${readable.map(c=>`"${c}"`).join(',')} FROM "${t}"`);
+const loadTables=tables.filter(t=>!skip.has(t));
+async function batchRead(statements){
+ const r=await cloudflare.request({method:'POST',path:db,body:{batch:statements.map(sql=>({sql}))}});
+ if(!r.success)throw new Error(JSON.stringify(r.errors));
+ return r.result.map(x=>x.results);
 }
+const schemas=await batchRead(loadTables.flatMap(t=>[`PRAGMA table_info("${t}")`,`PRAGMA foreign_key_list("${t}")`]));
+loadTables.forEach((t,i)=>{cols[t]=schemas[2*i].map(c=>c.name);fks[t]=schemas[2*i+1];});
+const contents=await batchRead(loadTables.map(t=>{
+ const readable=cols[t].filter(c=>!/password|token|secret|salt/i.test(c)&&!(t==='attachment_blobs'&&c==='data_base64'));
+ return `SELECT rowid AS __rid,${readable.map(c=>`"${c}"`).join(',')} FROM "${t}"`;
+}));
+loadTables.forEach((t,i)=>data[t]=contents[i]);
 const key=t=>t==='attachment_blobs'?'attachment_id':t==='event_details'?'event_id':t==='staff_profiles'?'user_id':'id';
 const ident=(t,r)=>r[key(t)];
 const selected=Object.fromEntries(Object.keys(data).map(t=>[t,new Set()]));
@@ -243,6 +248,14 @@ for(const r of rows('sync_ops')){
  }
 }
 
+// Client links are selected above only when they are sample rows with a recorded run marker.
+// Report unselected links attached to documents that would be deleted; the dependency check keeps those documents.
+for(const r of rows('client_links')){
+ if(!selected.client_links.has(r.__rid)&&(Q.has(r.quote_id)||C.has(r.contract_id))){
+  uncertain.push({table:'client_links',id:r.id,reason:'link on a test document has no recorded run marker'});
+ }
+}
+
 // Relationships used to avoid leaving retained records pointing at deleted parents.
 const logical={
  event_id:'events',quote_id:'quotes',contract_id:'contracts',checklist_id:'checklists',
@@ -263,6 +276,7 @@ function references(t,r){
  if(['phase2_allocations','phase2_payment_meta'].includes(t))put('payment_schedule',r.schedule_id);
  if(t==='stock_count_lines')put('stock_counts',r.count_id);
  if(t==='attachments')put(entityTables[r.entity],r.entity_id);
+ if(['signatures','payment_proofs'].includes(t))put('client_links',r.link_id);
  if(['inventory_moves','pos_items'].includes(t))put('inventory_items',r.item_id);
  if(t==='pos_reviews'){
   for(const p of ['pos_sales','pos_sale_lines','inventory_items','pos_items','pos_shifts','stock_counts','payments'])put(p,r.entity_id);
@@ -286,7 +300,7 @@ retained.push(...preserveWholePosData(data,selected,references,never));
 assertWholePosData(data,selected);
 
 // Order children before parents.
-const order=['phase2_idempotency','phase2_allocations','phase2_payment_meta','phase2_schedule','pos_ledger','pos_void_requests','pos_reviews','pos_payments','pos_sale_lines','pos_sales','pos_shifts','stock_count_lines','stock_counts','inventory_moves','pos_catalog_versions','pos_items','inventory_items','phase2_assertions','attachment_blobs','attachments','sync_ops','checklist_items','checklists','run_sheet_steps','incidents','event_arrivals','event_details','expenses','payment_schedule','payments','contracts','quote_lines','events','quotes','hk_template_items','hk_templates'];
+const order=['payment_proofs','signatures','client_links','phase2_idempotency','phase2_allocations','phase2_payment_meta','phase2_schedule','pos_ledger','pos_void_requests','pos_reviews','pos_payments','pos_sale_lines','pos_sales','pos_shifts','stock_count_lines','stock_counts','inventory_moves','pos_catalog_versions','pos_items','inventory_items','phase2_assertions','attachment_blobs','attachments','sync_ops','checklist_items','checklists','run_sheet_steps','incidents','event_arrivals','event_details','expenses','payment_schedule','payments','contracts','quote_lines','events','quotes','hk_template_items','hk_templates'];
 for(const t of Object.keys(selected))if(selected[t].size&&!order.includes(t))throw new Error('No deletion order for '+t);
 
 const manifest=Object.fromEntries(order.filter(t=>selected[t]?.size).map(t=>[t,sel(t).map(r=>ident(t,r)).sort()]));
