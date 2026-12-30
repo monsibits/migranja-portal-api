@@ -2,7 +2,7 @@ import { requirePreview } from "../test-target.mjs";
 requirePreview("phase3-rate-limit-tests.mjs");
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
-import { localClientPortal } from "./phase3-offline-fixtures.mjs";
+import { localClientPortal } from "./fixtures/phase3-offline.mjs";
 
 const p = localClientPortal();
 const run = "p2qa-1798631470170-abcd";

@@ -1,12 +1,12 @@
 import fs from "node:fs";
 import crypto from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { handleClientPortal, handlePhase3 } from "../../src/phase3.js";
+import { handleClientPortal, handlePhase3 } from "../../../src/phase3.js";
 
 export function localClientPortal() {
   const db = new DatabaseSync(":memory:");
-  for (const name of fs.readdirSync(new URL("../../migrations/", import.meta.url)).filter((n) => n.endsWith(".sql")).sort()) {
-    db.exec(fs.readFileSync(new URL(`../../migrations/${name}`, import.meta.url), "utf8"));
+  for (const name of fs.readdirSync(new URL("../../../migrations/", import.meta.url)).filter((n) => n.endsWith(".sql")).sort()) {
+    db.exec(fs.readFileSync(new URL(`../../../migrations/${name}`, import.meta.url), "utf8"));
   }
   const DB = {
     prepare(sql) {

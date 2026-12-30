@@ -2,7 +2,7 @@ import { requirePreview, resolveTarget } from "../test-target.mjs";
 requirePreview("phase3-cleanup-tests.mjs");
 import fs from "node:fs";
 import assert from "node:assert/strict";
-import { localClientPortal } from "./phase3-offline-fixtures.mjs";
+import { localClientPortal } from "./fixtures/phase3-offline.mjs";
 
 let passed = 0, failed = 0;
 async function test(name, fn) {

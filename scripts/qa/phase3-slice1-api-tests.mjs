@@ -154,7 +154,7 @@ await test("C8: revocation is checked on every view request", async () => {
 });
 
 await test("C1: expired links show the same generic unavailable message", async () => {
-  const { localClientPortal } = await import("./phase3-offline-fixtures.mjs");
+  const { localClientPortal } = await import("./fixtures/phase3-offline.mjs");
   const p = localClientPortal();
   try {
     assert((await p.view()).status === 200, "active link opens before expiry");
