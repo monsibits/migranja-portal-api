@@ -192,6 +192,18 @@ for(const r of rows('contracts')){
 }
 for(const r of rows('inventory_items'))if(r.is_sample===1&&legacy.test(r.name||''))add('inventory_items',r);
 
+// Directly seeded Phase 4 sample rows: recorded ids, sample flag and run marker must agree.
+for(const [t,list] of Object.entries(known.phase4||{})){
+ if(!['events','leads','contracts','payments','payment_schedule','phase2_schedule','pos_shifts','pos_sales','incidents','checklists','inventory_items','attendance'].includes(t))throw new Error('Unexpected Phase 4 cleanup table '+t);
+ const wanted=new Set(list);
+ for(const r of rows(t)){
+  if(!wanted.has(r.id))continue;
+  const m=String(r.id||'').match(/^(p2qa-\d{13}-[a-f0-9]{4})-/);
+  if(r.is_sample===1&&m&&allowedRuns.has(m[1])&&(!r.test_run||r.test_run===m[1]))add(t,r);
+  else uncertain.push({table:t,id:r.id,reason:'Phase 4 fixture markers did not all match'});
+ }
+}
+
 const p2payments=new Set(sel('phase2_payment_meta').map(r=>r.id));
 for(const l of sel('pos_ledger'))if(l.source_type==='event_payment')p2payments.add(l.source_id);
 for(const r of rows('payments')){
@@ -445,7 +457,7 @@ retained.push(...preserveWholePosData(data,selected,references,never));
 assertWholePosData(data,selected);
 
 // Order children before parents.
-const order=['contract_cancellations','payment_proof_files','signature_documents','payment_proofs','signatures','contract_versions','lead_followups','leads','client_links','phase2_idempotency','phase2_allocations','phase2_payment_meta','phase2_schedule','pos_ledger','pos_void_requests','pos_reviews','pos_payments','pos_sale_lines','pos_sales','pos_shifts','stock_count_lines','stock_counts','inventory_moves','pos_catalog_versions','pos_items','inventory_items','phase2_assertions','attachment_blobs','attachments','sync_ops','checklist_items','checklists','run_sheet_steps','incidents','event_arrivals','event_details','expenses','payment_schedule','payments','contracts','quote_lines','events','quotes','hk_template_items','hk_templates'];
+const order=['attendance','contract_cancellations','payment_proof_files','signature_documents','payment_proofs','signatures','contract_versions','lead_followups','leads','client_links','phase2_idempotency','phase2_allocations','phase2_payment_meta','phase2_schedule','pos_ledger','pos_void_requests','pos_reviews','pos_payments','pos_sale_lines','pos_sales','pos_shifts','stock_count_lines','stock_counts','inventory_moves','pos_catalog_versions','pos_items','inventory_items','phase2_assertions','attachment_blobs','attachments','sync_ops','checklist_items','checklists','run_sheet_steps','incidents','event_arrivals','event_details','expenses','payment_schedule','payments','contracts','quote_lines','events','quotes','hk_template_items','hk_templates'];
 for(const t of Object.keys(selected))if(selected[t].size&&!order.includes(t))throw new Error('No deletion order for '+t);
 
 const manifest=Object.fromEntries(order.filter(t=>selected[t]?.size).map(t=>[t,sel(t).map(r=>ident(t,r)).sort()]));
