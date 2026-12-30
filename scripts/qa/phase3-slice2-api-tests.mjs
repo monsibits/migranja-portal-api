@@ -137,7 +137,7 @@ await test("C2 and addition 3: signature checks, one saved signature, signed cop
   const view = await req(null, "POST", "/api/client/view", { token: S.link.token });
   const signing = view.data.signing;
   assert(signing.available && signing.document_hash, "signing not available");
-  const base = { token: S.link.token, signer_name: "Sample Signer", consent: true, consent_text: signing.consent_text, document_hash: signing.document_hash, test_run: run };
+  const base = { token: S.link.token, signer_name: "Sample Signer", consent: true, consent_text: signing.consent_text, version_id: signing.version_id, document_hash: signing.document_hash, test_run: run };
   for (const [label, img] of [["blank", blankPng], ["dot", dotPng]]) {
     const r = await req(null, "POST", "/api/client/sign", { ...base, signature_png: dataUrl(img) });
     assert(r.status === 400, `${label} signature ${r.status}`);
@@ -176,25 +176,56 @@ await test("C2 and addition 3: signature checks, one saved signature, signed cop
   assert(version.status === 409, `new version after signing ${version.status}`);
 });
 
-await test("Changed contract needs a new version before signing", async () => {
-  const c = await req(tOwner, "POST", "/api/contracts", { client_name: `${run} Changed Client`, event_date: "2027-08-01", total: 30000, deposit_due: 15000, terms: "Original terms." });
+await test("Editing a contract automatically creates a new version; signing requires its exact id and hash", async () => {
+  const q = await req(tOwner, "POST", "/api/quotes", { client_name: `${run} Changed Client`, lines: [{ label: "Original item", qty: 1, unit_price: 30000 }] });
+  assert(q.status === 201, `quote ${q.status}`);
+  saved.quotes[q.data.quote.id] = q.data.quote.client_name;
+  const c = await req(tOwner, "POST", "/api/contracts", { client_name: `${run} Changed Client`, quote_id: q.data.quote.id, event_date: "2027-08-01", total: 30000, deposit_due: 15000, terms: "Original terms." });
   assert(c.status === 201, `contract ${c.status}`);
   const id = c.data.contract.id;
+  saved.contracts[id] = c.data.contract.client_name;
+  saveRuns();
   const l = await req(tAdmin, "POST", "/api/client-links", { contract_id: id, test_run: run });
-  const v1 = (await req(null, "POST", "/api/client/view", { token: l.data.token })).data.signing;
+  const get = async () => (await req(null, "POST", "/api/client/view", { token: l.data.token })).data.signing;
+  const v1 = await get();
+  assert(v1.version === 1 && v1.version_id, "initial version missing");
+
   const edit = await req(tOwner, "PATCH", `/api/contracts/${id}`, { terms: "Updated terms." });
-  assert(edit.status === 200, `edit ${edit.status}`);
-  const v2 = (await req(null, "POST", "/api/client/view", { token: l.data.token })).data.signing;
-  assert(v2.document_hash !== v1.document_hash, "hash unchanged after edit");
+  assert(edit.status === 200 && edit.data.version === 2, `edit ${edit.status} ${JSON.stringify(edit.data)}`);
+  const v2 = await get();
+  assert(v2.version === 2 && v2.version_id === edit.data.version_id && v2.version_id !== v1.version_id && v2.document_hash !== v1.document_hash, "edit did not create version 2");
+
+  const same = await req(tOwner, "PATCH", `/api/contracts/${id}`, { terms: "Updated terms." });
+  assert(same.status === 200 && same.data.version_id === v2.version_id, "unchanged save created a version");
+
+  const amount = await req(tOwner, "PATCH", `/api/contracts/${id}`, { total: 32000 });
+  assert(amount.status === 200 && amount.data.version === 3, `amount edit ${amount.status}`);
+  const lineEdit = await req(tOwner, "PATCH", `/api/quotes/${q.data.quote.id}`, { lines: [{ label: "Updated item", qty: 1, unit_price: 32000 }] });
+  assert(lineEdit.status === 200, `quote lines edit ${lineEdit.status} ${JSON.stringify(lineEdit.data)}`);
+  const v3 = await get();
+  assert(v3.version > 3 && v3.version_id !== v2.version_id, "quote line change did not create a version");
+
   const body = { token: l.data.token, signer_name: "Sample Signer", consent: true, consent_text: v1.consent_text, signature_png: dataUrl(signaturePng), test_run: run };
-  const old = await req(null, "POST", "/api/client/sign", { ...body, document_hash: v1.document_hash });
-  assert(old.status === 409 && old.data.code === "contract_changed", `old version ${old.status}`);
+  for (const [label, extra] of [
+    ["old version", { version_id: v1.version_id, document_hash: v1.document_hash }],
+    ["old id, current hash", { version_id: v1.version_id, document_hash: v3.document_hash }],
+    ["current id, old hash", { version_id: v3.version_id, document_hash: v1.document_hash }],
+    ["missing id", { document_hash: v3.document_hash }]
+  ]) {
+    const r = await req(null, "POST", "/api/client/sign", { ...body, ...extra });
+    assert(r.status === 409 && r.data.code === "contract_changed", `${label}: ${r.status} ${JSON.stringify(r.data)}`);
+  }
   const nv = await req(tAdmin, "POST", `/api/contracts/${id}/new-version`, {});
-  assert(nv.status === 200 && nv.data.version >= 2, `new version ${nv.status}`);
-  const v3 = (await req(null, "POST", "/api/client/view", { token: l.data.token })).data.signing;
-  assert(v3.version >= 2 && v3.document_hash !== v2.document_hash, "version not bumped");
-  const signed = await req(null, "POST", "/api/client/sign", { ...body, document_hash: v3.document_hash });
+  assert(nv.status === 200 && nv.data.version === v3.version + 1 && nv.data.version_id !== v3.version_id, `new version ${nv.status}`);
+  const signed = await req(null, "POST", "/api/client/sign", { ...body, version_id: nv.data.version_id, document_hash: nv.data.document_hash });
   assert(signed.status === 201, `sign new version ${signed.status} ${JSON.stringify(signed.data)}`);
+  const copy = await req(tOwner, "GET", `/api/contracts/${id}/signed-copy`);
+  const doc = copy.data.signed_copy;
+  assert(doc && doc.contract.version_id === nv.data.version_id && doc.contract.version === nv.data.version, "signed copy version mismatch");
+  assert(doc.contract.terms === "Updated terms." && doc.contract.total === 32000 && doc.contract.lines[0].label === "Updated item", "signed copy content mismatch");
+  assert(crypto.createHash("sha256").update(JSON.stringify(doc.contract)).digest("hex") === doc.document_hash, "signed copy hash mismatch");
+  const locked = await req(tOwner, "PATCH", `/api/contracts/${id}`, { terms: "After signing." });
+  assert(locked.status === 409, `editing signed contract ${locked.status}`);
 });
 
 await test("C8: a revoked link blocks viewing, uploads, signing and signed copies", async () => {
@@ -227,9 +258,41 @@ await test("C5: follow-ups and quote expiry use Manila dates, Owner and Admin on
   assert((await req(tAdmin, "GET", "/api/follow-ups")).status === 200, "admin follow-ups");
   assert((await req(tStaff, "GET", "/api/follow-ups")).status === 403, "staff follow-ups");
   assert((await req(null, "GET", "/api/follow-ups")).status === 401, "anonymous follow-ups");
+  assert(list.data.leads.find((x) => x.id === leadId).due === true, "today's follow-up not due");
+  const makeLead = async (label) => {
+    const r = await req(tAdmin, "POST", "/api/leads", { name: `${run} ${label}`, contact: "0917-000-0003", test_run: run });
+    assert(r.status === 201 || r.status === 200, `lead ${label} ${r.status}`);
+    return (r.data.lead || r.data).id;
+  };
+  const past = await makeLead("Past follow-up");
+  const future = await makeLead("Future follow-up");
+  const none = await makeLead("No follow-up");
+  const offset = (n) => new Date(Date.parse(today + "T00:00:00Z") + n * 86400000).toISOString().slice(0, 10);
+  for (const [id, day] of [[past, offset(-1)], [future, offset(1)]]) {
+    const r = await req(tAdmin, "POST", `/api/leads/${id}/follow-up`, { follow_up_on: day, test_run: run });
+    assert(r.status === 200, `set follow-up ${r.status}`);
+  }
+  for (const token of [tOwner, tAdmin]) {
+    const r = await req(token, "GET", "/api/follow-ups");
+    assert(r.status === 200 && r.data.timezone === "Asia/Manila", "follow-up timezone");
+    assert(r.data.leads.find((x) => x.id === past)?.due === true, "past follow-up not due");
+    assert(r.data.leads.find((x) => x.id === future)?.due === false, "future follow-up marked due");
+    assert(!r.data.leads.some((x) => x.id === none), "undated lead in scheduled list");
+    const u = (r.data.no_follow_up_date || []).find((x) => x.id === none);
+    assert(u && u.due === false && u.follow_up_on === null, "undated lead missing from separate group");
+  }
   const bad = await req(tOwner, "POST", `/api/leads/${leadId}/follow-up`, { follow_up_on: "tomorrow" });
   assert(bad.status === 400, `bad date ${bad.status}`);
 });
+
+// Record this run's documents for cleanup.
+{
+  const contracts = await req(tOwner, "GET", "/api/contracts");
+  for (const c of contracts.data.contracts || []) {
+    if (String(c.client_name || "").startsWith(run + " ")) saved.contracts[c.id] = c.client_name;
+  }
+  saveRuns();
+}
 
 const passed = results.filter((r) => r.ok).length;
 console.log(`\nPHASE 3 SLICE 2 API SUITE: ${passed}/${results.length} passed (test_run=${run})`);

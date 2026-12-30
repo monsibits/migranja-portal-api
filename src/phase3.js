@@ -510,25 +510,43 @@ async function contractForLink(env, link) {
 }
 
 async function contractSnapshot(env, contract) {
-  const version = await env.DB.prepare("SELECT version FROM contract_versions WHERE contract_id = ?").bind(contract.id).first();
-  let lines = [];
-  if (contract.quote_id) {
-    const rows = await env.DB.prepare("SELECT label, qty, unit_price, amount, amount_cents FROM quote_lines WHERE quote_id = ? ORDER BY sort_order ASC").bind(contract.quote_id).all();
-    lines = (rows.results || []).map((l) => ({ label: l.label, qty: Number(l.qty || 0), unit_price: Number(l.unit_price || 0), amount: pesos(l.amount_cents, l.amount) }));
+  const latest = () => env.DB.prepare("SELECT * FROM contract_versions WHERE contract_id = ? ORDER BY version DESC LIMIT 1").bind(contract.id).first();
+  let version = await latest();
+  if (!version) {
+    await env.DB.prepare(
+      `INSERT INTO contract_versions (id, contract_id, version, content_json, is_sample, created_at, created_by)
+       SELECT ?, k.contract_id, 1, k.content_json, COALESCE(k.is_sample, 0), ?, k.created_by
+       FROM contract_current_content k WHERE k.contract_id = ?
+       ON CONFLICT(contract_id, version) DO NOTHING`
+    ).bind(randomId(), isoNow(), contract.id).run();
+    version = await latest();
   }
+  if (!version) throw new Error("Contract version not found");
+  if (version.snapshot_json && version.document_hash) {
+    return { snapshot: JSON.parse(version.snapshot_json), hash: version.document_hash, versionId: version.id };
+  }
+  const c = JSON.parse(version.content_json);
+  const lines = (c.lines || []).map((l) => ({ label: l.label, qty: Number(l.qty || 0), unit_price: Number(l.unit_price || 0), amount: pesos(l.amount_cents, l.amount) }));
   const snapshot = {
     contract_id: contract.id,
-    number: contract.number,
-    version: Number(version && version.version) || 1,
-    client_name: contract.client_name || "",
-    event_date: contract.event_date || null,
-    venue: contract.venue || null,
-    total: pesos(contract.total_cents, contract.total),
-    deposit_due: pesos(contract.deposit_due_cents, contract.deposit_due),
-    terms: contract.terms || "",
+    number: c.number,
+    version: Number(version.version),
+    version_id: version.id,
+    client_name: c.client_name || "",
+    event_date: c.event_date || null,
+    venue: c.venue || null,
+    total: pesos(c.total_cents, c.total),
+    deposit_due: pesos(c.deposit_due_cents, c.deposit_due),
+    terms: c.terms || "",
     lines
   };
-  return { snapshot, hash: await sha256Hex(JSON.stringify(snapshot)) };
+  const serialized = JSON.stringify(snapshot);
+  const hash = await sha256Hex(serialized);
+  await env.DB.prepare(
+    `UPDATE contract_versions SET snapshot_json = ?, document_hash = ?
+     WHERE id = ? AND snapshot_json IS NULL AND document_hash IS NULL`
+  ).bind(serialized, hash, version.id).run();
+  return { snapshot, hash, versionId: version.id };
 }
 
 async function signatureFor(env, contractId) {
@@ -555,12 +573,13 @@ async function slice2ClientState(env, link) {
   const contract = await contractForLink(env, link);
   let signing = { available: false, reason: contract ? null : "Your contract is not ready for signing yet. Please contact Mi Granja Events." };
   if (contract) {
-    const { hash, snapshot } = await contractSnapshot(env, contract);
     const sig = await signatureFor(env, contract.id);
+    const { hash, snapshot, versionId } = await contractSnapshot(env, contract);
     signing = {
       available: !sig,
       contract_number: contract.number,
       version: snapshot.version,
+      version_id: versionId,
       document_hash: hash,
       consent_text: CONSENT_TEXT,
       signed: sig ? { signer_name: sig.signer_name, signed_at_manila: sig.signed_at_manila || sig.signed_at } : null
@@ -616,9 +635,9 @@ async function clientSign(env, request, link, body) {
   if (name.length < 2 || name.length > 120) return json({ error: "Please type your full name." }, 400, request);
   if (body.consent !== true) return json({ error: "Please tick the box to agree to sign." }, 400, request);
   if (body.consent_text !== CONSENT_TEXT) return json({ error: "The agreement text has changed. Please reload the page and try again.", consent_text: CONSENT_TEXT }, 409, request);
-  const { snapshot, hash } = await contractSnapshot(env, contract);
-  if (typeof body.document_hash !== "string" || body.document_hash !== hash) {
-    return json({ error: "This contract was updated. Please review the new version before signing.", code: "contract_changed", document_hash: hash }, 409, request);
+  const { snapshot, hash, versionId } = await contractSnapshot(env, contract);
+  if (typeof body.document_hash !== "string" || body.document_hash !== hash || typeof body.version_id !== "string" || body.version_id !== versionId) {
+    return json({ error: "This contract was updated. Please review the new version before signing.", code: "contract_changed", document_hash: hash, version_id: versionId, version: snapshot.version }, 409, request);
   }
   const dataUrl = typeof body.signature_png === "string" ? body.signature_png : "";
   if (!/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(dataUrl)) return json({ error: "Please sign in the signature box." }, 400, request);
@@ -641,21 +660,24 @@ async function clientSign(env, request, link, body) {
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, NULL, ?)`
       ).bind(id, link.id, contract.id, name, now, `signature_documents:${id}`, hash, CONSENT_TEXT, ip, ua, now, marker.run),
       env.DB.prepare(
-        `INSERT INTO signature_documents (signature_id, contract_id, snapshot_json, document_hash, signature_png, signed_at_manila, is_sample, created_at, test_run)
-         VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`
-      ).bind(id, contract.id, JSON.stringify(snapshot), hash, bytesToB64(png), manila, now, marker.run),
+        `INSERT INTO signature_documents (signature_id, contract_id, snapshot_json, document_hash, signature_png, signed_at_manila, is_sample, created_at, test_run, contract_version_id)
+         VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`
+      ).bind(id, contract.id, JSON.stringify(snapshot), hash, bytesToB64(png), manila, now, marker.run, versionId),
       env.DB.prepare("UPDATE contracts SET status = 'signed', signed_at = ?, updated_at = ? WHERE id = ?").bind(now, now, contract.id),
       env.DB.prepare(
         `INSERT INTO audit_log (id, at, user_id, role, action, entity, entity_id, detail, ip, is_sample)
          VALUES (?, ?, NULL, 'client', 'contract.sign', 'contract', ?, ?, ?, 1)`
-      ).bind(randomId(), now, contract.id, JSON.stringify({ signature_id: id, signer_name: name, signed_at_manila: manila, document_hash: hash, version: snapshot.version }), ip)
+      ).bind(randomId(), now, contract.id, JSON.stringify({ signature_id: id, signer_name: name, signed_at_manila: manila, document_hash: hash, version: snapshot.version, version_id: versionId }), ip)
     ]);
   } catch (err) {
     const again = await signatureFor(env, contract.id);
+    if (!again && String(err && err.message || err).includes("contract:version_changed")) {
+      return json({ error: "This contract was updated. Please review the new version before signing.", code: "contract_changed" }, 409, request);
+    }
     if (again) return json({ error: "This contract has already been signed.", signed: { signer_name: again.signer_name, signed_at_manila: again.signed_at_manila } }, 409, request);
     throw err;
   }
-  return json({ signed: { signer_name: name, signed_at_manila: manila, document_hash: hash }, message: "Salamat! Your contract is signed. You can print or save your signed copy below." }, 201, request);
+  return json({ signed: { signer_name: name, signed_at_manila: manila, document_hash: hash, version_id: versionId, version: snapshot.version }, message: "Salamat! Your contract is signed. You can print or save your signed copy below." }, 201, request);
 }
 
 async function signedCopyData(env, contractId) {
@@ -697,7 +719,7 @@ async function readClientRequest(env, request, url) {
   return { body: body || {}, link };
 }
 
-async function handleClientSlice2(request, env, url) {
+export async function handleClientSlice2(request, env, url) {
   if (!previewOnly(env)) return json({ error: "Not found." }, 404, request);
   if (request.method !== "POST") return json({ error: "Not found." }, 405, request);
   const r = await readClientRequest(env, request, url);
@@ -720,11 +742,18 @@ async function followUps(request, env, user) {
   const soon = addDays(today, 7);
   const leads = await env.DB.prepare(
     `SELECT l.id, l.name, l.status, l.event_date, l.venue, l.is_sample, f.follow_up_on
+     FROM leads l JOIN lead_followups f ON f.lead_id = l.id
+     WHERE l.status NOT IN ('won', 'lost')
+       AND f.follow_up_on IS NOT NULL AND f.follow_up_on != '' AND f.follow_up_on <= ?
+     ORDER BY f.follow_up_on ASC LIMIT 200`
+  ).bind(soon).all();
+  const undated = await env.DB.prepare(
+    `SELECT l.id, l.name, l.status, l.event_date, l.venue, l.is_sample, NULL AS follow_up_on
      FROM leads l LEFT JOIN lead_followups f ON f.lead_id = l.id
      WHERE l.status NOT IN ('won', 'lost')
-       AND COALESCE(f.follow_up_on, date(COALESCE(l.updated_at, l.created_at), '+8 hours', '+3 days')) <= ?
-     ORDER BY COALESCE(f.follow_up_on, date(COALESCE(l.updated_at, l.created_at), '+8 hours', '+3 days')) ASC LIMIT 200`
-  ).bind(soon).all();
+       AND (f.follow_up_on IS NULL OR f.follow_up_on = '')
+     ORDER BY l.created_at DESC LIMIT 200`
+  ).all();
   const quotes = await env.DB.prepare(
     `SELECT id, number, client_name, status, valid_until, is_sample FROM quotes
      WHERE valid_until IS NOT NULL AND valid_until <= ? AND status NOT IN ('accepted', 'rejected', 'expired')
@@ -732,7 +761,9 @@ async function followUps(request, env, user) {
   ).bind(soon).all();
   return json({
     today,
-    leads: (leads.results || []).map((l) => ({ ...l, due: Boolean(l.follow_up_on ? l.follow_up_on <= today : true) })),
+    timezone: "Asia/Manila",
+    leads: (leads.results || []).map((l) => ({ ...l, due: Boolean(l.follow_up_on && l.follow_up_on <= today) })),
+    no_follow_up_date: (undated.results || []).map((l) => ({ ...l, follow_up_on: null, due: false })),
     quotes: (quotes.results || []).map((q) => ({ ...q, state: q.valid_until < today ? "expired" : q.valid_until === today ? "expires_today" : "expiring_soon" }))
   }, 200, request);
 }
@@ -761,15 +792,24 @@ async function newContractVersion(request, env, user, contractId) {
   if (!contract) return json({ error: "Contract not found." }, 404, request);
   if (await signatureFor(env, contractId)) return json({ error: "This contract is already signed. A signed copy cannot be changed." }, 409, request);
   const now = isoNow();
-  await env.DB.batch([
-    env.DB.prepare(
-      `INSERT INTO contract_versions (contract_id, version, is_sample, created_at, created_by) VALUES (?, 2, ?, ?, ?)
-       ON CONFLICT(contract_id) DO UPDATE SET version = contract_versions.version + 1`
-    ).bind(contractId, contract.is_sample ? 1 : 1, now, user.id),
-    auditStmt(env, user, "contract.new_version", "contract", contractId, null, request, 1)
-  ]);
-  const v = await env.DB.prepare("SELECT version FROM contract_versions WHERE contract_id = ?").bind(contractId).first();
-  return json({ contract_id: contractId, version: v.version }, 200, request);
+  try {
+    await contractSnapshot(env, await env.DB.prepare("SELECT * FROM contracts WHERE id = ?").bind(contractId).first());
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO contract_versions (id, contract_id, version, content_json, is_sample, created_at, created_by)
+         SELECT ?, k.contract_id, (SELECT MAX(version) + 1 FROM contract_versions WHERE contract_id = k.contract_id),
+                k.content_json, COALESCE(k.is_sample, 0), ?, ?
+         FROM contract_current_content k
+         WHERE k.contract_id = ? AND NOT EXISTS (SELECT 1 FROM signatures s WHERE s.contract_id = k.contract_id)`
+      ).bind(randomId(), now, user.id, contractId),
+      auditStmt(env, user, "contract.new_version", "contract", contractId, null, request, 1)
+    ]);
+  } catch (err) {
+    throw err;
+  }
+  const full = await env.DB.prepare("SELECT * FROM contracts WHERE id = ?").bind(contractId).first();
+  const result = await contractSnapshot(env, full);
+  return json({ contract_id: contractId, version: result.snapshot.version, version_id: result.versionId, document_hash: result.hash }, 200, request);
 }
 
 function isOwnerRole(user) { return user && user.role === "owner"; }

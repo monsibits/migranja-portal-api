@@ -1212,11 +1212,24 @@ async function patchContract(id, request, env, user) {
   if (body.deposit_due !== undefined) fields.deposit_due = Number(body.deposit_due) || 0;
   attachCents(fields, CONTRACT_MONEY);
   const keys = Object.keys(fields);
-  await env.DB.batch([
+  const statements = [
     env.DB.prepare(`UPDATE contracts SET ${keys.map((k) => `${k} = ?`).join(", ")} WHERE id = ?`).bind(...keys.map((k) => fields[k]), id),
     auditStmt(env, user, "update", "contracts", id, JSON.stringify(fields), request, existing.is_sample)
-  ]);
-  return json({ contract: await env.DB.prepare("SELECT * FROM contracts WHERE id = ?").bind(id).first() }, 200, request);
+  ];
+  try {
+    await env.DB.batch(statements);
+  } catch (err) {
+    if (String(err && err.message || err).includes("contract:electronically_signed")) {
+      return json({ error: "This contract is already signed. Its signed content cannot be changed." }, 409, request);
+    }
+    throw err;
+  }
+  const contract = await env.DB.prepare("SELECT * FROM contracts WHERE id = ?").bind(id).first();
+  if (env.PREVIEW_MODE === "1") {
+    const v = await env.DB.prepare("SELECT id, version FROM contract_versions WHERE contract_id = ? ORDER BY version DESC LIMIT 1").bind(id).first();
+    if (v) return json({ contract, version: v.version, version_id: v.id }, 200, request);
+  }
+  return json({ contract }, 200, request);
 }
 
 async function listPayments(env, request, user) {
