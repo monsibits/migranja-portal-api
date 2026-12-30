@@ -198,7 +198,9 @@ async function bumpViewLimit(env, request, body) {
        window_start = excluded.window_start
      RETURNING count`
   ).bind(key, windowStart).first();
-  return (Number(row && row.count) || 1) > VIEW_LIMIT;
+  // The returned count includes the current request, so attempts 1-30 are allowed.
+  const count = Number(row && row.count) || 1;
+  return count >= VIEW_LIMIT + 1;
 }
 
 // Reads the link fresh on every request, so a revocation takes effect on the next view.

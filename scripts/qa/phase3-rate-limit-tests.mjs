@@ -109,6 +109,26 @@ await test("QA key: wrong header, missing secret, or non-preview mode stays on t
   assert.ok(rows().every((r) => r.key.startsWith("cv:")));
 });
 
+await test("S2-3: each public client route allows the 30th attempt and blocks the 31st", async () => {
+  const { handleClientSlice2 } = await import("../../src/phase3.js");
+  const paths = ["/api/client/view", "/api/client/proof", "/api/client/sign", "/api/client/signed-copy"];
+  for (const path of paths) {
+    p.db.exec("DELETE FROM rate_limits");
+    const send = async () => {
+      const request = new Request(`https://preview.example${path}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: "https://migranja-preview.pages.dev", "CF-Connecting-IP": "192.0.2.30" },
+        body: JSON.stringify({ token: "x" })
+      });
+      const handle = path === "/api/client/view" ? (await import("../../src/phase3.js")).handleClientPortal : handleClientSlice2;
+      return (await handle(request, p.env, new URL(request.url))).status;
+    };
+    for (let i = 1; i <= 30; i++) assert.equal(await send(), 404, `${path} attempt ${i}`);
+    assert.equal(await send(), 429, `${path} attempt 31`);
+    assert.equal(await send(), 429, `${path} attempt 32`);
+  }
+});
+
 Date.now = realNow;
 p.db.close();
 console.log(`\nPHASE 3 RATE LIMIT SUITE: ${passed}/${passed + failed} passed`);
