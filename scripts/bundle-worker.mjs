@@ -24,7 +24,10 @@ const p2 = p2Source.replace(importRe, "").replace(/^export async function handle
 const outDir = join(root, "artifacts");
 mkdirSync(outDir, { recursive: true });
 const p3 = p3Source.replace(importRe, "").replace(/^export async function handlePhase3/m, "async function handlePhase3").replace(/^export async function handleClientPortal/m, "async function handleClientPortal").replace(/^export async function handleClientSlice2/m, "async function handleClientSlice2");
-const out = `${index}\n${ops}\n${em}\n${p2}\n${p3}\n`;
+const pdfLine = 'import { cleanProofPdf } from "./proof-pdf.js";\n';
+if (!p3.includes(pdfLine)) throw new Error("Could not strip PDF import from src/phase3.js");
+const pdf = readFileSync(join(root, "src/proof-pdf.js"), "utf8").replace(/^export function cleanProofPdf/m, "function cleanProofPdf");
+const out = `${index}\n${ops}\n${em}\n${p2}\n${pdf}\n${p3.replace(pdfLine, "")}\n`;
 const dest = join(outDir, "worker.js");
 writeFileSync(dest, out);
 process.stdout.write(`Wrote artifacts/worker.js (${out.length} bytes)\n`);
