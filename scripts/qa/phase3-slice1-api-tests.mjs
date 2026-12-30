@@ -39,7 +39,7 @@ async function req(token, method, path, body, extra = {}) {
   let data; try { data = JSON.parse(text); } catch { data = text; }
   return { status: res.status, data, headers: res.headers };
 }
-const view = (token, extraPath = "") => req(null, "POST", `/api/client/view${extraPath}`, { token });
+const view = (token, extraPath = "") => req(null, "POST", `/api/client/view${extraPath}`, { token, test_run: run });
 
 const run = `p2qa-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`;
 const runsFile = "/workspace/migranja-v2/phase3/runs/api-runs.json";
@@ -151,6 +151,30 @@ await test("C8: revocation is checked on every view request", async () => {
   assert(again.status === 404, "revoked link second view");
   const a = await view(state.linkA.token);
   assert(a.status === 200, "other link unaffected");
+});
+
+await test("C1: expired links show the same generic unavailable message", async () => {
+  const { localClientPortal } = await import("./phase3-offline-fixtures.mjs");
+  const p = localClientPortal();
+  try {
+    assert((await p.view()).status === 200, "active link opens before expiry");
+    const expires = new Date().toISOString();
+    p.db.prepare("UPDATE client_links SET expires_at = ?").run(expires);
+    const expired = await p.view();
+    assert(expired.status === 404 && expired.data.message === state.generic && !expired.data.document, `expired offline ${expired.status}`);
+    const missing = await p.view({ token: "x" });
+    assert(JSON.stringify(expired.data) === JSON.stringify(missing.data), "expired and invalid responses differ");
+  } finally { p.db.close(); }
+
+  const file = process.env.PHASE3_EXPIRED_FIXTURE || "/workspace/migranja-v2/phase3/runs/expired.json";
+  if (fs.existsSync(file)) {
+    const f = JSON.parse(fs.readFileSync(file, "utf8"));
+    const r = await view(f.token);
+    assert(r.status === 404 && r.data.message === state.generic && !r.data.document, `expired preview ${r.status}`);
+    console.log("      preview expired link checked");
+  } else {
+    console.log("      no saved preview expired fixture; offline expiry checked");
+  }
 });
 
 await test("Admin still cannot see finances", async () => {
