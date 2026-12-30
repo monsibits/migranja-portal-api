@@ -142,7 +142,7 @@ const contents=await batchRead(loadTables.map(t=>{
  return `SELECT rowid AS __rid,${readable.map(c=>`"${c}"`).join(',')} FROM "${t}"`;
 }));
 loadTables.forEach((t,i)=>data[t]=contents[i]);
-const key=t=>t==='attachment_blobs'?'attachment_id':t==='signature_documents'?'signature_id':t==='payment_proof_files'?'proof_id':t==='lead_followups'?'lead_id':t==='event_details'?'event_id':t==='staff_profiles'?'user_id':'id';
+const key=t=>t==='attachment_blobs'?'attachment_id':t==='signature_documents'?'signature_id':t==='payment_proof_files'?'proof_id':t==='lead_followups'?'lead_id':t==='contract_cancellations'?'contract_id':t==='event_details'?'event_id':t==='staff_profiles'?'user_id':'id';
 const ident=(t,r)=>r[key(t)];
 const selected=Object.fromEntries(Object.keys(data).map(t=>[t,new Set()]));
 const add=(t,r)=>{if(!never.has(t)&&selected[t])selected[t].add(r.__rid);};
@@ -257,7 +257,13 @@ for(const r of rows('client_links')){
 }
 
 // Phase 3 client documents and follow-ups created by recorded test runs.
-const kiyaRuns=new Set(['p2qa-1798632055894-260e','p2qa-1798632113780-1773'].filter(r=>allowedRuns.has(r)&&known.removeKiyaRuns===true));
+const kiyaSlice2=/^SAMPLE Kiya S2[ab]?\b/;
+const approvedKiyaSlice2=['p2qa-1798635147780-acde','p2qa-1798635193174-33b5','p2qa-1798635233397-5b59'];
+const kiyaS2Runs=new Set(approvedKiyaSlice2.filter(r=>allowedRuns.has(r)&&(known.removeKiyaSlice2Runs||[]).includes(r)));
+const kiyaRuns=new Set([
+ ...['p2qa-1798632055894-260e','p2qa-1798632113780-1773'].filter(r=>allowedRuns.has(r)&&known.removeKiyaRuns===true),
+ ...kiyaS2Runs
+]);
 const kiyaRows=new Map();
 const take=(t,r)=>{
  if(!data[t]||never.has(t))return false;
@@ -280,8 +286,11 @@ if(kiyaRuns.size){
  for(const r of rows('contracts'))if(r.is_sample===1&&KQ.has(r.quote_id))KC.add(r.id);
  for(const r of rows('contracts'))if(KC.has(r.id)&&r.quote_id){
   const qt=rows('quotes').find(x=>x.id===r.quote_id);
-  if(qt&&qt.is_sample===1&&qt.client_name===r.client_name&&/^SAMPLE Kiya P3\b/.test(qt.client_name||''))KQ.add(qt.id);
+  if(qt&&qt.is_sample===1&&/^SAMPLE Kiya P3\b/.test(qt.client_name||'')&&qt.client_name===r.client_name)KQ.add(qt.id);
+  if(qt&&qt.is_sample===1&&kiyaSlice2.test(qt.client_name||'')&&kiyaSlice2.test(r.client_name||'')&&
+     rows('client_links').some(l=>l.is_sample===1&&l.contract_id===r.id&&kiyaS2Runs.has(l.test_run)))KQ.add(qt.id);
  }
+ for(const r of rows('contracts'))if(r.is_sample===1&&KQ.has(r.quote_id)&&kiyaSlice2.test(r.client_name||''))KC.add(r.id);
  for(const t of ['quotes','contracts','events'])for(const r of rows(t)){
   const id=r.id;
   if((t==='quotes'&&KQ.has(id))||(t==='contracts'&&KC.has(id))){
@@ -292,6 +301,11 @@ if(kiyaRuns.size){
  for(const t of ['quotes','contracts'])for(const r of rows(t))if(isKiya(t,r)&&r.event_id){
   const e=rows('events').find(x=>x.id===r.event_id);
   if(e&&(e.quote_id===r.id||e.title===r.client_name||e.client===r.client_name)&&/^SAMPLE Kiya P3\b/.test(e.title||'')){
+   KE.add(e.id);take('events',e);
+  }
+  if(e&&kiyaS2Runs.size&&kiyaSlice2.test(e.title||'')&&e.title===e.client&&e.title===r.client_name&&
+     (rows('client_links').some(l=>l.is_sample===1&&kiyaS2Runs.has(l.test_run)&&(l.contract_id===r.id||l.quote_id===r.id||l.quote_id===r.quote_id))||
+      rows('quotes').some(qt=>qt.is_sample===1&&qt.id===(t==='quotes'?r.id:r.quote_id)&&[...kiyaS2Runs].some(run=>String(qt.notes||'').includes(run))))){
    KE.add(e.id);take('events',e);
   }
  }
@@ -305,6 +319,21 @@ if(kiyaRuns.size){
  for(const t of ['phase2_schedule','phase2_payment_meta','phase2_allocations'])for(const r of rows(t))
   if(KS.has(t==='phase2_schedule'?r.id:r.schedule_id)||(t==='phase2_allocations'&&KP.has(r.payment_id)))take(t,r);
  for(const r of rows('pos_ledger'))if(r.source_type==='event_payment'&&KP.has(r.source_id))take('pos_ledger',r);
+
+ for(const t of Object.keys(data)){
+  if(never.has(t)||['quotes','contracts','events','payments'].includes(t))continue;
+  for(const r of rows(t))if(r.is_sample===1&&kiyaS2Runs.has(r.test_run))take(t,r);
+ }
+ for(const f of rows('lead_followups'))if(f.is_sample===1&&kiyaS2Runs.has(f.test_run)){
+  const l=rows('leads').find(x=>x.id===f.lead_id);
+  if(l&&l.is_sample===1&&/^SAMPLE Kiya FU \w+ (acde|33b5|5b59)$/.test(l.name||''))take('leads',l);
+ }
+ // The same QA script creates follow-up leads without dates, so those have no follow-up row.
+ if(kiyaS2Runs.has('p2qa-1798635147780-acde'))for(const l of rows('leads')){
+  const at=Date.parse(l.created_at||'');
+  if(l.is_sample===1&&['SAMPLE Kiya FU nodate acde','SAMPLE Kiya FU nofu acde'].includes(l.name)&&
+     l.notes==='INTERNAL-NOTE-FU'&&at>=1798635147780&&at<1798635193174)take('leads',l);
+ }
 
  // Include dependent records tied to these quotes, contracts and events.
  let changed=true;
@@ -323,7 +352,9 @@ if(kiyaRuns.size){
       (t==='attachments'&&((r.entity==='payment_proof'&&P.has(r.entity_id))||(['contract','contracts'].includes(r.entity)&&KC.has(r.entity_id))||(['quote','quotes'].includes(r.entity)&&KQ.has(r.entity_id))))||
       (t==='attachment_blobs'&&rows('attachments').some(a=>a.id===r.attachment_id&&isKiya('attachments',a)))||
       (t==='phase2_idempotency'&&typeof r.result_id==='string'&&r.result_id.split('|').some(id=>KQ.has(id)||KC.has(id)||KE.has(id)||KP.has(id)))||
-      (t==='checklist_items'&&k('checklists').has(r.checklist_id));
+      (t==='checklist_items'&&k('checklists').has(r.checklist_id))||
+      (t==='lead_followups'&&k('leads').has(r.lead_id))||
+      (t==='client_links'&&(KQ.has(r.quote_id)||KC.has(r.contract_id)));
     if(!linked)continue;
     if(r.test_run&&!kiyaRuns.has(r.test_run)&&!allowedRuns.has(r.test_run)&&!known.linkedKiyaRuns?.includes(r.test_run))
       throw new Error('Another test run refers to the requested QA documents: '+t+' '+ident(t,r));
@@ -350,6 +381,12 @@ for(const p of sel('payment_proofs')){
 for(const r of rows('payment_proof_files'))if(ids('payment_proofs').has(r.proof_id))add('payment_proof_files',r);
 for(const r of rows('attachment_blobs'))if(ids('attachments').has(r.attachment_id))add('attachment_blobs',r);
 for(const r of rows('lead_followups'))if(ids('leads').has(r.lead_id))add('lead_followups',r);
+for(const r of rows('contract_cancellations'))if(ids('contracts').has(r.contract_id)){
+ if(r.is_sample===1&&(!r.test_run||allowedRuns.has(r.test_run))){
+  if(rows('contracts').some(c=>c.id===r.contract_id&&isKiya('contracts',c)))take('contract_cancellations',r);
+  else add('contract_cancellations',r);
+ }else uncertain.push({table:'contract_cancellations',id:r.contract_id,reason:'cancellation belongs to another run or is not sample data'});
+}
 for(const r of rows('payment_schedule'))if(ids('contracts').has(r.contract_id))add('payment_schedule',r);
 for(const t of ['phase2_schedule','phase2_payment_meta','phase2_allocations'])for(const r of rows(t))
  if(ids('payment_schedule').has(t==='phase2_schedule'?r.id:r.schedule_id)&&r.is_sample===1&&(!r.test_run||allowedRuns.has(r.test_run)))add(t,r);
@@ -387,7 +424,7 @@ function references(t,r){
  return out;
 }
 const isProtected=(t,r)=>{
- // The owner explicitly requested full removal of these two QA runs only.
+ // The owner explicitly requested full removal of only the approved QA runs.
  if(isKiya(t,r)&&!/QA-RACE|QA-ROLE|QA bad time|QA2/i.test(JSON.stringify(r))&&
    !(t==='checklists'&&['hk-reyes-pre','hk-reyes-post','hk-bau-pre','hk-men-pre'].includes(r.id))&&
    !['hk-reyes-pre','hk-reyes-post','hk-bau-pre','hk-men-pre'].includes(r.checklist_id)&&
@@ -408,7 +445,7 @@ retained.push(...preserveWholePosData(data,selected,references,never));
 assertWholePosData(data,selected);
 
 // Order children before parents.
-const order=['payment_proof_files','signature_documents','payment_proofs','signatures','contract_versions','lead_followups','leads','client_links','phase2_idempotency','phase2_allocations','phase2_payment_meta','phase2_schedule','pos_ledger','pos_void_requests','pos_reviews','pos_payments','pos_sale_lines','pos_sales','pos_shifts','stock_count_lines','stock_counts','inventory_moves','pos_catalog_versions','pos_items','inventory_items','phase2_assertions','attachment_blobs','attachments','sync_ops','checklist_items','checklists','run_sheet_steps','incidents','event_arrivals','event_details','expenses','payment_schedule','payments','contracts','quote_lines','events','quotes','hk_template_items','hk_templates'];
+const order=['contract_cancellations','payment_proof_files','signature_documents','payment_proofs','signatures','contract_versions','lead_followups','leads','client_links','phase2_idempotency','phase2_allocations','phase2_payment_meta','phase2_schedule','pos_ledger','pos_void_requests','pos_reviews','pos_payments','pos_sale_lines','pos_sales','pos_shifts','stock_count_lines','stock_counts','inventory_moves','pos_catalog_versions','pos_items','inventory_items','phase2_assertions','attachment_blobs','attachments','sync_ops','checklist_items','checklists','run_sheet_steps','incidents','event_arrivals','event_details','expenses','payment_schedule','payments','contracts','quote_lines','events','quotes','hk_template_items','hk_templates'];
 for(const t of Object.keys(selected))if(selected[t].size&&!order.includes(t))throw new Error('No deletion order for '+t);
 
 const manifest=Object.fromEntries(order.filter(t=>selected[t]?.size).map(t=>[t,sel(t).map(r=>ident(t,r)).sort()]));
@@ -447,10 +484,19 @@ for(const [t,list] of Object.entries(manifest)){
   batchTables.push(t);
  }
 }
+// Revoke every selected client link before removing any rows, in the same transaction.
+const revokeLinks=manifest.client_links||[];
+let revoked=0;
+const revokeStmts=[];
+for(let i=0;i<revokeLinks.length;i+=80){
+ const chunk=revokeLinks.slice(i,i+80);
+ revokeStmts.push({sql:`UPDATE client_links SET revoked_at = ? WHERE revoked_at IS NULL AND id IN (${chunk.map(()=>'?').join(',')})`,params:[new Date().toISOString(),...chunk]});
+}
 if(batch.length){
- const r=await cloudflare.request({method:'POST',path:db,body:{batch}});
+ const r=await cloudflare.request({method:'POST',path:db,body:{batch:[...revokeStmts,...batch]}});
  if(!r.success)return {deleted,errors:r.errors||['batch failed']};
- r.result.forEach((x,i)=>{const t=batchTables[i];deleted[t]=(deleted[t]||0)+(x.meta.changes||0);});
+ r.result.slice(0,revokeStmts.length).forEach(x=>{revoked+=x.meta.changes||0;});
+ r.result.slice(revokeStmts.length).forEach((x,i)=>{const t=batchTables[i];deleted[t]=(deleted[t]||0)+(x.meta.changes||0);});
 }
 const after={
  auditRows:(await q('SELECT count(*) n FROM audit_log'))[0].n,
@@ -458,7 +504,7 @@ const after={
  seedChecklists:(await q("SELECT count(*) n FROM checklists WHERE id IN ('hk-reyes-pre','hk-reyes-post','hk-bau-pre','hk-men-pre')"))[0].n,
  foreignKeyIssues:(await q('PRAGMA foreign_key_check')).length
 };
-return {deleted,total:Object.values(deleted).reduce((a,b)=>a+b,0),errors,after};
+return {deleted,total:Object.values(deleted).reduce((a,b)=>a+b,0),revoked,errors,after};
 
 async function digest(value){
  const b=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(value)));
