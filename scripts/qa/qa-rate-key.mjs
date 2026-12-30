@@ -1,3 +1,5 @@
+import { requirePreview } from "../test-target.mjs";
+requirePreview("qa-rate-key.mjs");
 import fs from "node:fs";
 
 // Preview test scripts send this header so they use the QA rate bucket.
