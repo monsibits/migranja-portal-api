@@ -51,13 +51,23 @@ await test("Rate limit holds until the 15-minute window ends, then resets", asyn
   assert.equal(rows()[0].window_start, String(Math.floor((start + windowMs) / windowMs)));
 });
 
-await test("Preview test marker uses a separate bucket; invalid markers use the IP bucket", async () => {
+await test("P3-1: caller-supplied test markers never open a separate bucket", async () => {
   p.env.PREVIEW_MODE = "1";
   await p.view({ ...bad, test_run: run });
+  await p.view({ ...bad, test_run: "p2qa-1798631470170-ffff" });
   await p.view({ ...bad, test_run: "invalid" });
-  await p.view({ ...bad, test_run: { run } });
   const got = Object.fromEntries(rows().map((r) => [r.key, r.count]));
-  assert.deepEqual(got, { [`cv:${run}:${digest("192.0.2.10")}`]: 1, [`cv:${digest("192.0.2.10")}`]: 2 });
+  assert.deepEqual(got, { [`cv:${digest("192.0.2.10")}`]: 3 });
+});
+
+await test("P3-1: an unauthenticated new marker still gets 429 after the per-IP limit", async () => {
+  for (let i = 0; i < 30; i++) assert.equal((await p.view({ ...bad, test_run: run })).status, 404);
+  const fresh = `p2qa-${Date.now()}-0abc`;
+  const blocked = await p.view({ token: p.token, test_run: fresh });
+  assert.equal(blocked.status, 429);
+  assert.ok(!blocked.data.document);
+  assert.equal((await p.view({ token: p.token })).status, 429);
+  assert.equal(rows().length, 1);
 });
 
 await test("Preview gate: client and staff link routes are unavailable outside preview", async () => {

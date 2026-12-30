@@ -177,37 +177,9 @@ await test("C1: expired links show the same generic unavailable message", async 
   }
 });
 
-await test("Rate limit preview: 31 attempts in a separate test bucket return 429", async () => {
-  const limitRun = `p2qa-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`;
-  saved.runs.push(limitRun);
-  fs.writeFileSync(runsFile, JSON.stringify(saved, null, 2));
-  // Keep one connection so all attempts leave through the same address.
-  const https = await import("node:https");
-  const connection = new https.Agent({ keepAlive: true, maxSockets: 1 });
-  const send = (body) => new Promise((resolve, reject) => {
-    const data = JSON.stringify(body);
-    const r = https.request(API + "/api/client/view", {
-      method: "POST", agent: connection,
-      headers: { Origin: ORIGIN, "Content-Type": "application/json", "Content-Length": Buffer.byteLength(data) }
-    }, (res) => {
-      let text = "";
-      res.on("data", (chunk) => { text += chunk; });
-      res.on("end", () => { let parsed = {}; try { parsed = JSON.parse(text); } catch {} resolve({ status: res.statusCode, data: parsed }); });
-    });
-    r.on("error", reject);
-    r.end(data);
-  });
-  try {
-    for (let i = 1; i <= 30; i++) {
-      const r = await send({ token: "x", test_run: limitRun });
-      assert(r.status === 404, "attempt " + i + ": " + r.status);
-    }
-    const blocked = await send({ token: state.linkA.token, test_run: limitRun });
-    assert(blocked.status === 429 && !blocked.data.document, "attempt 31: " + blocked.status);
-  } finally { connection.destroy(); }
-  const other = await view(state.linkA.token);
-  assert(other.status === 200, `separate bucket ${other.status}`);
-});
+// The preview rate limit is checked offline in phase3-rate-limit-tests.mjs, so this suite
+// does not use up the shared per-IP limit on preview.
+
 
 await test("Admin still cannot see finances", async () => {
   for (const p of ["/api/payments", "/api/accounting/pnl", "/api/finance/summary"]) {
