@@ -138,11 +138,11 @@ async function batchRead(statements){
 const schemas=await batchRead(loadTables.flatMap(t=>[`PRAGMA table_info("${t}")`,`PRAGMA foreign_key_list("${t}")`]));
 loadTables.forEach((t,i)=>{cols[t]=schemas[2*i].map(c=>c.name);fks[t]=schemas[2*i+1];});
 const contents=await batchRead(loadTables.map(t=>{
- const readable=cols[t].filter(c=>!/password|token|secret|salt/i.test(c)&&!(t==='attachment_blobs'&&c==='data_base64'));
+ const readable=cols[t].filter(c=>!/password|token|secret|salt/i.test(c)&&!(t==='signature_documents'&&c==='signature_png')&&!(t==='attachment_blobs'&&c==='data_base64'));
  return `SELECT rowid AS __rid,${readable.map(c=>`"${c}"`).join(',')} FROM "${t}"`;
 }));
 loadTables.forEach((t,i)=>data[t]=contents[i]);
-const key=t=>t==='attachment_blobs'?'attachment_id':t==='event_details'?'event_id':t==='staff_profiles'?'user_id':'id';
+const key=t=>t==='attachment_blobs'?'attachment_id':t==='signature_documents'?'signature_id':t==='payment_proof_files'?'proof_id':t==='lead_followups'?'lead_id':t==='event_details'?'event_id':t==='staff_profiles'?'user_id':'id';
 const ident=(t,r)=>r[key(t)];
 const selected=Object.fromEntries(Object.keys(data).map(t=>[t,new Set()]));
 const add=(t,r)=>{if(!never.has(t)&&selected[t])selected[t].add(r.__rid);};
@@ -256,6 +256,103 @@ for(const r of rows('client_links')){
  }
 }
 
+// Phase 3 client documents and follow-ups created by recorded test runs.
+const kiyaRuns=new Set(['p2qa-1798632055894-260e','p2qa-1798632113780-1773'].filter(r=>allowedRuns.has(r)&&known.removeKiyaRuns===true));
+const kiyaRows=new Map();
+const take=(t,r)=>{
+ if(!data[t]||never.has(t))return false;
+ add(t,r);
+ if(!kiyaRows.has(t))kiyaRows.set(t,new Set());
+ kiyaRows.get(t).add(r.__rid);
+ return true;
+};
+const isKiya=(t,r)=>Boolean(kiyaRows.get(t)?.has(r.__rid));
+if(kiyaRuns.size){
+ const KQ=new Set(),KC=new Set(),KE=new Set();
+ const hasKiya=v=>[...kiyaRuns].some(run=>typeof v==='string'&&v.includes(run));
+ for(const r of rows('quotes'))if(r.is_sample===1&&(hasKiya(r.notes)||hasKiya(r.client_name)))KQ.add(r.id);
+ for(const r of rows('contracts'))if(r.is_sample===1&&(KQ.has(r.quote_id)||hasKiya(r.client_name)))KC.add(r.id);
+ // Follow marked links and idempotency records to the documents they identify.
+ for(const r of rows('client_links'))if(r.is_sample===1&&kiyaRuns.has(r.test_run)){
+  if(r.quote_id)KQ.add(r.quote_id);
+  if(r.contract_id)KC.add(r.contract_id);
+ }
+ for(const r of rows('contracts'))if(r.is_sample===1&&KQ.has(r.quote_id))KC.add(r.id);
+ for(const r of rows('contracts'))if(KC.has(r.id)&&r.quote_id){
+  const qt=rows('quotes').find(x=>x.id===r.quote_id);
+  if(qt&&qt.is_sample===1&&qt.client_name===r.client_name&&/^SAMPLE Kiya P3\b/.test(qt.client_name||''))KQ.add(qt.id);
+ }
+ for(const t of ['quotes','contracts','events'])for(const r of rows(t)){
+  const id=r.id;
+  if((t==='quotes'&&KQ.has(id))||(t==='contracts'&&KC.has(id))){
+   if(r.is_sample!==1)throw new Error('Linked QA document is not sample data: '+t+' '+id);
+   take(t,r);
+  }
+ }
+ for(const t of ['quotes','contracts'])for(const r of rows(t))if(isKiya(t,r)&&r.event_id){
+  const e=rows('events').find(x=>x.id===r.event_id);
+  if(e&&(e.quote_id===r.id||e.title===r.client_name||e.client===r.client_name)&&/^SAMPLE Kiya P3\b/.test(e.title||'')){
+   KE.add(e.id);take('events',e);
+  }
+ }
+ const KP=new Set();
+ for(const r of rows('payments'))if(KQ.has(r.quote_id)||KC.has(r.contract_id)||KE.has(r.event_id)){
+  if(r.is_sample!==1)throw new Error('Linked QA payment is not sample data: '+r.id);
+  KP.add(r.id);take('payments',r);
+ }
+ const KS=new Set();
+ for(const r of rows('payment_schedule'))if(KC.has(r.contract_id)||KE.has(r.event_id)){KS.add(r.id);take('payment_schedule',r);}
+ for(const t of ['phase2_schedule','phase2_payment_meta','phase2_allocations'])for(const r of rows(t))
+  if(KS.has(t==='phase2_schedule'?r.id:r.schedule_id)||(t==='phase2_allocations'&&KP.has(r.payment_id)))take(t,r);
+ for(const r of rows('pos_ledger'))if(r.source_type==='event_payment'&&KP.has(r.source_id))take('pos_ledger',r);
+
+ // Include dependent records tied to these quotes, contracts and events.
+ let changed=true;
+ while(changed){
+  changed=false;
+  const k=t=>new Set(rows(t).filter(r=>isKiya(t,r)).map(r=>ident(t,r)));
+  const L=k('client_links'),P=k('payment_proofs'),S=k('signatures');
+  const grow=(t,r)=>{if(!isKiya(t,r)&&take(t,r))changed=true;};
+  for(const t of Object.keys(data)){
+   if(never.has(t)||['events','quotes','contracts','payments'].includes(t))continue;
+   for(const r of rows(t)){
+    const linked=KQ.has(r.quote_id)||KC.has(r.contract_id)||KE.has(r.event_id)||
+      (['signatures','payment_proofs'].includes(t)&&L.has(r.link_id))||
+      (t==='signature_documents'&&S.has(r.signature_id))||
+      (t==='payment_proof_files'&&P.has(r.proof_id))||
+      (t==='attachments'&&((r.entity==='payment_proof'&&P.has(r.entity_id))||(['contract','contracts'].includes(r.entity)&&KC.has(r.entity_id))||(['quote','quotes'].includes(r.entity)&&KQ.has(r.entity_id))))||
+      (t==='attachment_blobs'&&rows('attachments').some(a=>a.id===r.attachment_id&&isKiya('attachments',a)))||
+      (t==='phase2_idempotency'&&typeof r.result_id==='string'&&r.result_id.split('|').some(id=>KQ.has(id)||KC.has(id)||KE.has(id)||KP.has(id)))||
+      (t==='checklist_items'&&k('checklists').has(r.checklist_id));
+    if(!linked)continue;
+    if(r.test_run&&!kiyaRuns.has(r.test_run)&&!allowedRuns.has(r.test_run)&&!known.linkedKiyaRuns?.includes(r.test_run))
+      throw new Error('Another test run refers to the requested QA documents: '+t+' '+ident(t,r));
+    grow(t,r);
+   }
+  }
+ }
+}
+
+for(const r of rows('leads'))if(r.is_sample===1&&legacy.test(r.name||''))add('leads',r);
+for(const r of rows('contracts'))if(known.contracts?.[r.id]&&known.contracts[r.id]===r.client_name&&r.is_sample===1&&legacy.test(r.client_name||''))add('contracts',r);
+
+for(const t of ['contract_versions','signatures','signature_documents','payment_proofs'])for(const r of rows(t)){
+ const tied=ids('contracts').has(r.contract_id)||(t==='payment_proofs'&&ids('quotes').has(r.quote_id));
+ if(!tied||selected[t].has(r.__rid))continue;
+ // These child rows are generated from the selected, positively identified test documents.
+ if(r.is_sample===1&&(!r.test_run||allowedRuns.has(r.test_run)))add(t,r);
+ else uncertain.push({table:t,id:ident(t,r),reason:'child of a test document belongs to another run or is not sample data'});
+}
+for(const r of rows('signature_documents'))if(ids('signatures').has(r.signature_id)&&ids('contracts').has(r.contract_id))add('signature_documents',r);
+for(const p of sel('payment_proofs')){
+ for(const a of rows('attachments'))if(a.id===p.attachment_id&&a.entity==='payment_proof'&&a.entity_id===p.id&&a.is_sample===1)add('attachments',a);
+}
+for(const r of rows('payment_proof_files'))if(ids('payment_proofs').has(r.proof_id))add('payment_proof_files',r);
+for(const r of rows('attachment_blobs'))if(ids('attachments').has(r.attachment_id))add('attachment_blobs',r);
+for(const r of rows('lead_followups'))if(ids('leads').has(r.lead_id))add('lead_followups',r);
+for(const r of rows('payment_schedule'))if(ids('contracts').has(r.contract_id))add('payment_schedule',r);
+for(const t of ['phase2_schedule','phase2_payment_meta','phase2_allocations'])for(const r of rows(t))
+ if(ids('payment_schedule').has(t==='phase2_schedule'?r.id:r.schedule_id)&&r.is_sample===1&&(!r.test_run||allowedRuns.has(r.test_run)))add(t,r);
 // Relationships used to avoid leaving retained records pointing at deleted parents.
 const logical={
  event_id:'events',quote_id:'quotes',contract_id:'contracts',checklist_id:'checklists',
@@ -277,6 +374,12 @@ function references(t,r){
  if(t==='stock_count_lines')put('stock_counts',r.count_id);
  if(t==='attachments')put(entityTables[r.entity],r.entity_id);
  if(['signatures','payment_proofs'].includes(t))put('client_links',r.link_id);
+ if(t==='payment_proofs')put('attachments',r.attachment_id);
+ if(t==='attachments'&&r.entity==='payment_proof')put('payment_proofs',r.entity_id);
+ if(t==='signature_documents'){put('signatures',r.signature_id);put('contract_versions',r.contract_version_id);}
+ if(t==='payment_proof_files')put('payment_proofs',r.proof_id);
+ if(t==='lead_followups')put('leads',r.lead_id);
+ if(t==='leads')put('events',r.event_id);
  if(['inventory_moves','pos_items'].includes(t))put('inventory_items',r.item_id);
  if(t==='pos_reviews'){
   for(const p of ['pos_sales','pos_sale_lines','inventory_items','pos_items','pos_shifts','stock_counts','payments'])put(p,r.entity_id);
@@ -284,6 +387,11 @@ function references(t,r){
  return out;
 }
 const isProtected=(t,r)=>{
+ // The owner explicitly requested full removal of these two QA runs only.
+ if(isKiya(t,r)&&!/QA-RACE|QA-ROLE|QA bad time|QA2/i.test(JSON.stringify(r))&&
+   !(t==='checklists'&&['hk-reyes-pre','hk-reyes-post','hk-bau-pre','hk-men-pre'].includes(r.id))&&
+   !['hk-reyes-pre','hk-reyes-post','hk-bau-pre','hk-men-pre'].includes(r.checklist_id)&&
+   !['evt-em-today','evt-em-tomorrow'].includes(r.event_id))return false;
  if(protectedRe.test(JSON.stringify(r)))return true;
  const seeds=['hk-reyes-pre','hk-reyes-post','hk-bau-pre','hk-men-pre'];
  // A marked POS test sale may refer to a seed event; deleting that sale does not change the seed event.
@@ -300,7 +408,7 @@ retained.push(...preserveWholePosData(data,selected,references,never));
 assertWholePosData(data,selected);
 
 // Order children before parents.
-const order=['payment_proofs','signatures','client_links','phase2_idempotency','phase2_allocations','phase2_payment_meta','phase2_schedule','pos_ledger','pos_void_requests','pos_reviews','pos_payments','pos_sale_lines','pos_sales','pos_shifts','stock_count_lines','stock_counts','inventory_moves','pos_catalog_versions','pos_items','inventory_items','phase2_assertions','attachment_blobs','attachments','sync_ops','checklist_items','checklists','run_sheet_steps','incidents','event_arrivals','event_details','expenses','payment_schedule','payments','contracts','quote_lines','events','quotes','hk_template_items','hk_templates'];
+const order=['payment_proof_files','signature_documents','payment_proofs','signatures','contract_versions','lead_followups','leads','client_links','phase2_idempotency','phase2_allocations','phase2_payment_meta','phase2_schedule','pos_ledger','pos_void_requests','pos_reviews','pos_payments','pos_sale_lines','pos_sales','pos_shifts','stock_count_lines','stock_counts','inventory_moves','pos_catalog_versions','pos_items','inventory_items','phase2_assertions','attachment_blobs','attachments','sync_ops','checklist_items','checklists','run_sheet_steps','incidents','event_arrivals','event_details','expenses','payment_schedule','payments','contracts','quote_lines','events','quotes','hk_template_items','hk_templates'];
 for(const t of Object.keys(selected))if(selected[t].size&&!order.includes(t))throw new Error('No deletion order for '+t);
 
 const manifest=Object.fromEntries(order.filter(t=>selected[t]?.size).map(t=>[t,sel(t).map(r=>ident(t,r)).sort()]));
@@ -320,7 +428,7 @@ const leftovers={
  testPosDeviceSessions:rows('pos_device_sessions').filter(r=>marker.test(r.test_run||'')||browser.test(r.device_id||'')).length,
  unselectedPhase2:Object.fromEntries(Object.keys(data).filter(t=>cols[t].includes('test_run')).map(t=>[t,rows(t).filter(r=>!selected[t].has(r.__rid)).length]).filter(([,n])=>n))
 };
-if(dryRun)return {counts,total,retained,uncertain,preserved,leftovers,events:sel('events').map(e=>e.title),digest:await digest(manifest)};
+if(dryRun)return {counts,total,kiyaCounts:Object.fromEntries([...kiyaRows].filter(([t,v])=>v.size).map(([t,v])=>[t,rows(t).filter(r=>v.has(r.__rid)&&selected[t].has(r.__rid)).length])),retained,uncertain,preserved,leftovers,events:sel('events').map(e=>e.title),digest:await digest(manifest)};
 if(!approved||approved!==await digest(manifest))throw new Error('Cleanup selection differs from the reviewed dry run');
 
 const deleted={},errors=[];
