@@ -5,7 +5,7 @@
 import { handleOps } from "./ops.js";
 import { handleEventMode } from "./event_mode.js";
 import { handlePhase2 } from "./phase2.js";
-import { handlePhase3, handleClientPortal } from "./phase3.js";
+import { handlePhase3, handleClientPortal, handleClientSlice2 } from "./phase3.js";
 
 const ALLOWED_ORIGINS = [
   "https://www.migranjaevents.com",
@@ -466,6 +466,10 @@ async function handle(request, env, url, requestId) {
   if (url.pathname === "/api/auth/setup" && request.method === "POST") {
     return setupOwner(request, env);
   }
+  if (["/api/client/proof", "/api/client/sign", "/api/client/signed-copy"].includes(url.pathname)) {
+    return handleClientSlice2(request, env, url);
+  }
+
   if (url.pathname === "/api/client/view") {
     return handleClientPortal(request, env, url);
   }
@@ -2473,6 +2477,10 @@ async function removeSample(request, env, user) {
     env.DB.prepare("DELETE FROM leave_requests WHERE IFNULL(is_sample, 0) = 1"),
     env.DB.prepare("DELETE FROM payroll_entries WHERE IFNULL(is_sample, 0) = 1"),
     env.DB.prepare("DELETE FROM payroll_periods WHERE IFNULL(is_sample, 0) = 1"),
+    env.DB.prepare("DELETE FROM payment_proof_files WHERE IFNULL(is_sample, 0) = 1"),
+    env.DB.prepare("DELETE FROM signature_documents WHERE IFNULL(is_sample, 0) = 1"),
+    env.DB.prepare("DELETE FROM contract_versions WHERE IFNULL(is_sample, 0) = 1"),
+    env.DB.prepare("DELETE FROM lead_followups WHERE IFNULL(is_sample, 0) = 1"),
     env.DB.prepare("DELETE FROM payment_proofs WHERE IFNULL(is_sample, 0) = 1"),
     env.DB.prepare("DELETE FROM signatures WHERE IFNULL(is_sample, 0) = 1"),
     env.DB.prepare("DELETE FROM client_links WHERE IFNULL(is_sample, 0) = 1"),

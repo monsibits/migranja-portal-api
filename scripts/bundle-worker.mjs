@@ -13,7 +13,7 @@ let index = indexSource
   .replace(/^import \{ handleOps \} from "\.\/ops\.js";\n/m, "")
   .replace(/^import \{ handleEventMode \} from "\.\/event_mode\.js";\n/m, "")
   .replace(/^import \{ handlePhase2 \} from "\.\/phase2\.js";\n/m, "")
-  .replace(/^import \{ handlePhase3, handleClientPortal \} from "\.\/phase3\.js";\n/m, "");
+  .replace(/^import \{ handlePhase3, handleClientPortal, handleClientSlice2 \} from "\.\/phase3\.js";\n/m, "");
 if (index === indexSource) throw new Error("Could not strip imports from src/index.js");
 
 const importRe = /^import \{[\s\S]*?\} from "\.\/index\.js";\n/m;
@@ -23,7 +23,7 @@ const p2 = p2Source.replace(importRe, "").replace(/^export async function handle
 
 const outDir = join(root, "artifacts");
 mkdirSync(outDir, { recursive: true });
-const p3 = p3Source.replace(importRe, "").replace(/^export async function handlePhase3/m, "async function handlePhase3").replace(/^export async function handleClientPortal/m, "async function handleClientPortal");
+const p3 = p3Source.replace(importRe, "").replace(/^export async function handlePhase3/m, "async function handlePhase3").replace(/^export async function handleClientPortal/m, "async function handleClientPortal").replace(/^export async function handleClientSlice2/m, "async function handleClientSlice2");
 const out = `${index}\n${ops}\n${em}\n${p2}\n${p3}\n`;
 const dest = join(outDir, "worker.js");
 writeFileSync(dest, out);
