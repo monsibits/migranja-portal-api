@@ -674,6 +674,7 @@ async function clientSign(env, request, link, body) {
   const ua = (request.headers.get("User-Agent") || "").slice(0, 300) || null;
   try {
     await env.DB.batch([
+      env.DB.prepare("UPDATE contracts SET status = 'signed', signed_at = ?, updated_at = ? WHERE id = ?").bind(now, now, contract.id),
       env.DB.prepare(
         `INSERT INTO signatures (id, link_id, contract_id, signer_name, signed_at, image_key, document_hash, consent_text, ip, user_agent, is_sample, created_at, created_by, test_run)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, NULL, ?)`
@@ -682,7 +683,6 @@ async function clientSign(env, request, link, body) {
         `INSERT INTO signature_documents (signature_id, contract_id, snapshot_json, document_hash, signature_png, signed_at_manila, is_sample, created_at, test_run, contract_version_id)
          VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`
       ).bind(id, contract.id, JSON.stringify(snapshot), hash, bytesToB64(png), manila, now, marker.run, versionId),
-      env.DB.prepare("UPDATE contracts SET status = 'signed', signed_at = ?, updated_at = ? WHERE id = ?").bind(now, now, contract.id),
       env.DB.prepare(
         `INSERT INTO audit_log (id, at, user_id, role, action, entity, entity_id, detail, ip, is_sample)
          VALUES (?, ?, NULL, 'client', 'contract.sign', 'contract', ?, ?, ?, 1)`

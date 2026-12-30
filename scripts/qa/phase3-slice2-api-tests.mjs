@@ -286,6 +286,52 @@ await test("C5: follow-ups and quote expiry use Manila dates, Owner and Admin on
   assert(bad.status === 400, `bad date ${bad.status}`);
 });
 
+await test("S2-1: signed contracts reject status changes and lock linked quote lines and prices", async () => {
+  assert(S.contract && S.quote, "setup missing");
+  for (const status of ["draft", "sent"]) {
+    const r = await req(tOwner, "PATCH", `/api/contracts/${S.contract.id}`, { status });
+    assert([409, 422].includes(r.status), `signed -> ${status}: ${r.status} ${JSON.stringify(r.data)}`);
+  }
+  const lines = await req(tOwner, "PATCH", `/api/quotes/${S.quote.id}`, { lines: [{ label: "Changed item", qty: 1, unit_price: 1 }] });
+  assert([409, 422].includes(lines.status), `signed quote lines ${lines.status} ${JSON.stringify(lines.data)}`);
+  const discount = await req(tOwner, "PATCH", `/api/quotes/${S.quote.id}`, { discount: 100 });
+  assert([409, 422].includes(discount.status), `signed quote discount ${discount.status}`);
+  const contracts = await req(tOwner, "GET", "/api/contracts");
+  assert(contracts.data.contracts.find((c) => c.id === S.contract.id)?.status === "signed", "signed status changed");
+  const quotes = await req(tOwner, "GET", "/api/quotes");
+  const q = quotes.data.quotes.find((x) => x.id === S.quote.id);
+  assert(q && Number(q.total) === 70000 && !String(q.items).includes("Changed item"), "signed quote changed");
+});
+
+await test("S2-1: cancelling a signed contract requires a reason and is audited", async () => {
+  const c = await req(tOwner, "POST", "/api/contracts", { client_name: `${run} Cancel Client`, event_date: "2027-07-10", venue: "Grand Pavilion", total: 1000, deposit_due: 500, terms: "Sample terms." });
+  assert(c.status === 201, `contract ${c.status}`);
+  const id = c.data.contract.id;
+  saved.contracts[id] = c.data.contract.client_name;
+  saveRuns();
+  const l = await req(tOwner, "POST", "/api/client-links", { contract_id: id, test_run: run });
+  assert(l.status === 201, `link ${l.status}`);
+  const v = await req(null, "POST", "/api/client/view", { token: l.data.token });
+  const signing = v.data.signing;
+  const signed = await req(null, "POST", "/api/client/sign", { token: l.data.token, signer_name: "Sample Signer", consent: true, consent_text: signing.consent_text, version_id: signing.version_id, document_hash: signing.document_hash, signature_png: dataUrl(signaturePng), test_run: run });
+  assert(signed.status === 201, `sign ${signed.status} ${JSON.stringify(signed.data)}`);
+  for (const extra of [{}, { reason: "   " }]) {
+    const r = await req(tOwner, "PATCH", `/api/contracts/${id}`, { status: "cancelled", ...extra });
+    assert([409, 422].includes(r.status), `cancel without reason ${r.status}`);
+  }
+  const reason = `${run} Client cancelled the event`;
+  const cancelled = await req(tOwner, "PATCH", `/api/contracts/${id}`, { status: "cancelled", reason });
+  assert(cancelled.status === 200 && cancelled.data.contract.status === "cancelled", `cancel ${cancelled.status} ${JSON.stringify(cancelled.data)}`);
+  const audit = await req(tOwner, "GET", "/api/audit?limit=100");
+  assert(audit.status === 200, `audit ${audit.status}`);
+  const entries = audit.data.entries.filter((e) => e.entity_id === id && e.action === "contract.cancel");
+  assert(entries.length === 1 && JSON.parse(entries[0].detail).reason === reason && entries[0].role === "owner", "cancellation audit missing");
+  const reopen = await req(tOwner, "PATCH", `/api/contracts/${id}`, { status: "signed" });
+  assert([409, 422].includes(reopen.status), `reopen cancelled contract ${reopen.status}`);
+  const copy = await req(tOwner, "GET", `/api/contracts/${id}/signed-copy`);
+  assert(copy.status === 200, `signed copy after cancellation ${copy.status}`);
+});
+
 // Record this run's documents for cleanup.
 {
   const contracts = await req(tOwner, "GET", "/api/contracts");

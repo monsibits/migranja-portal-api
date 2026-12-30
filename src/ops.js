@@ -1050,6 +1050,11 @@ async function patchQuote(id, request, env, user) {
     fields.discount = totals.discount;
     fields.total = totals.total;
   }
+  if (env.PREVIEW_MODE === "1" && ["lines", "items", "discount", "subtotal", "total", "unit_price", "price", "subtotal_cents", "discount_cents", "total_cents"].some((k) => body[k] !== undefined)) {
+    const locked = await env.DB.prepare(`SELECT 1 AS ok FROM contracts c WHERE c.quote_id = ?
+      AND (c.status = 'signed' OR EXISTS (SELECT 1 FROM signatures s WHERE s.contract_id = c.id)) LIMIT 1`).bind(id).first();
+    if (locked) return json({ error: "This quote belongs to a signed contract. Its lines and prices cannot be changed.", code: "contract_signed" }, 409, request);
+  }
   attachCents(fields, QUOTE_MONEY);
   const keys = Object.keys(fields);
   const statements = [
@@ -1066,7 +1071,14 @@ async function patchQuote(id, request, env, user) {
     });
   }
   statements.push(auditStmt(env, user, "update", "quotes", id, JSON.stringify(fields), request, existing.is_sample));
-  await env.DB.batch(statements);
+  try {
+    await env.DB.batch(statements);
+  } catch (err) {
+    if (String(err && err.message || err).includes("quote:signed_contract")) {
+      return json({ error: "This quote belongs to a signed contract. Its lines and prices cannot be changed.", code: "contract_signed" }, 409, request);
+    }
+    throw err;
+  }
   const quote = await env.DB.prepare("SELECT * FROM quotes WHERE id = ?").bind(id).first();
   const lines = await listBy(env, request, "SELECT * FROM quote_lines WHERE quote_id = ? ORDER BY sort_order", [id]);
   return json({ quote: { ...quote, lines } }, 200, request);
@@ -1196,12 +1208,29 @@ async function patchContract(id, request, env, user) {
   if (missing) return missing;
   const existing = await env.DB.prepare("SELECT * FROM contracts WHERE id = ?").bind(id).first();
   if (!existing) return json({ error: "Contract not found." }, 404, request);
+  let cancellation = null;
+  const preview = env.PREVIEW_MODE === "1";
+  const wasSigned = preview && (existing.status === "signed" || Boolean(await env.DB.prepare("SELECT 1 AS ok FROM signatures WHERE contract_id = ? LIMIT 1").bind(id).first()));
+  if (wasSigned && body.status !== undefined) {
+    const next = String(body.status);
+    if (next !== existing.status) {
+      if (next !== "cancelled" || existing.status === "cancelled") {
+        return json({ error: "This contract is signed. It can only be cancelled.", code: "contract_signed" }, 409, request);
+      }
+      const raw = body.reason !== undefined ? body.reason : body.cancellation_reason;
+      const reason = typeof raw === "string" ? raw.trim() : "";
+      if (!reason || reason.length > 500) {
+        return json({ error: "Give a reason for cancelling this contract (up to 500 characters).", code: "cancel_reason_required" }, 422, request);
+      }
+      cancellation = reason;
+    }
+  }
   const fields = { updated_at: isoNow() };
   if (body.status !== undefined) {
     const status = vOneOf(String(body.status), CONTRACT_STATUSES, "contract status");
     if (status.error) return json({ error: status.error }, 400, request);
     fields.status = status.value;
-    if (status.value === "signed") fields.signed_at = isoNow();
+    if (status.value === "signed" && !wasSigned) fields.signed_at = isoNow();
   }
   if (body.terms !== undefined) fields.terms = String(body.terms || "").trim();
   if (body.total !== undefined) {
@@ -1216,11 +1245,25 @@ async function patchContract(id, request, env, user) {
     env.DB.prepare(`UPDATE contracts SET ${keys.map((k) => `${k} = ?`).join(", ")} WHERE id = ?`).bind(...keys.map((k) => fields[k]), id),
     auditStmt(env, user, "update", "contracts", id, JSON.stringify(fields), request, existing.is_sample)
   ];
+  if (cancellation) {
+    statements.splice(0, 2,
+      env.DB.prepare("INSERT INTO contract_cancellations (contract_id, reason, cancelled_by, created_at, is_sample) VALUES (?, ?, ?, ?, ?)")
+        .bind(id, cancellation, user.id, fields.updated_at, existing.is_sample || 0),
+      statements[0]
+    );
+  }
   try {
     await env.DB.batch(statements);
   } catch (err) {
-    if (String(err && err.message || err).includes("contract:electronically_signed")) {
+    const msg = String(err && err.message || err);
+    if (msg.includes("contract:electronically_signed")) {
       return json({ error: "This contract is already signed. Its signed content cannot be changed." }, 409, request);
+    }
+    if (msg.includes("contract:cancel_reason_required")) {
+      return json({ error: "Give a reason for cancelling this contract.", code: "cancel_reason_required" }, 422, request);
+    }
+    if (msg.includes("contract:status_locked") || (cancellation && msg.includes("contract_cancellations"))) {
+      return json({ error: "This contract is signed. It can only be cancelled.", code: "contract_signed" }, 409, request);
     }
     throw err;
   }
