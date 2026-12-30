@@ -6,6 +6,7 @@ import { handleOps } from "./ops.js";
 import { handleEventMode } from "./event_mode.js";
 import { handlePhase2 } from "./phase2.js";
 import { handlePhase3, handleClientPortal, handleClientSlice2 } from "./phase3.js";
+import { handlePhase4 } from "./phase4.js";
 
 const ALLOWED_ORIGINS = [
   "https://www.migranjaevents.com",
@@ -637,6 +638,9 @@ async function handle(request, env, url, requestId) {
     if (!allow(user, "audit", "read")) return deny(request);
     return listAudit(env, request);
   }
+
+  const p4Response = await handlePhase4(request, env, user, url);
+  if (p4Response) return p4Response;
 
   const p3Response = await handlePhase3(request, env, user, url);
   if (p3Response) return p3Response;
