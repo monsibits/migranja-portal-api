@@ -164,16 +164,20 @@ export async function handlePhase3(request, env, user, url) {
   return json({ error: "Not found." }, 404, request);
 }
 
-async function bumpViewLimit(env, request) {
+async function bumpViewLimit(env, request, testRun) {
   const ipHash = await sha256Hex(`client-view:${clientIp(request) || "unknown"}`);
   const windowStart = String(Math.floor(Date.now() / VIEW_WINDOW_MS));
+  let key = `cv:${ipHash.slice(0, 32)}`;
+  if (env.PREVIEW_MODE === "1" && typeof testRun === "string" && TEST_RUN_RE.test(testRun)) {
+    key = `cv:${testRun}:${ipHash.slice(0, 32)}`;
+  }
   const row = await env.DB.prepare(
     `INSERT INTO rate_limits (key, count, window_start) VALUES (?, 1, ?)
      ON CONFLICT(key) DO UPDATE SET
        count = CASE WHEN window_start = excluded.window_start THEN count + 1 ELSE 1 END,
        window_start = excluded.window_start
      RETURNING count`
-  ).bind(`cv:${ipHash.slice(0, 32)}`, windowStart).first();
+  ).bind(key, windowStart).first();
   return (Number(row && row.count) || 1) > VIEW_LIMIT;
 }
 
@@ -311,10 +315,10 @@ export async function handleClientPortal(request, env, url) {
   if (request.method !== "POST") return json({ error: "Not found." }, 405, request);
   if (!originAllowed(request)) return json({ error: "This request is not allowed from that page." }, 403, request);
   if (url.search) return json({ message: UNAVAILABLE }, 404, request);
-  if (await bumpViewLimit(env, request)) {
+  const body = await readJson(request);
+  if (await bumpViewLimit(env, request, body && body.test_run)) {
     return json({ message: "Too many tries for now. Please wait a few minutes and try again. Salamat po!" }, 429, request);
   }
-  const body = await readJson(request);
   const token = body && typeof body.token === "string" ? body.token : "";
   if (!TOKEN_RE.test(token)) return json({ message: UNAVAILABLE }, 404, request);
   const link = await loadActiveLink(env, await sha256Hex(token));

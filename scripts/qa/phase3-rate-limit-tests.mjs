@@ -1,0 +1,77 @@
+import { requirePreview } from "../test-target.mjs";
+requirePreview("phase3-rate-limit-tests.mjs");
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import { localClientPortal } from "./phase3-offline-fixtures.mjs";
+
+const p = localClientPortal();
+const run = "p2qa-1798631470170-abcd";
+const realNow = Date.now;
+const windowMs = 15 * 60 * 1000;
+const start = Math.floor(realNow() / windowMs) * windowMs;
+let now = start + 1000;
+Date.now = () => now;
+let passed = 0, failed = 0;
+async function test(name, fn) {
+  try { p.db.exec("DELETE FROM rate_limits"); now = start + 1000; await fn(); passed++; console.log(`PASS  ${name}`); }
+  catch (e) { failed++; console.error(`FAIL  ${name}: ${e.message}`); }
+}
+const rows = () => p.db.prepare("SELECT key, count, window_start FROM rate_limits ORDER BY key").all();
+const digest = (ip) => crypto.createHash("sha256").update(`client-view:${ip}`).digest("hex").slice(0, 32);
+const bad = { token: "x" };
+
+await test("Rate limit allows 30 attempts, counts each one, and blocks the 31st", async () => {
+  for (let i = 1; i <= 30; i++) {
+    assert.equal((await p.view(bad)).status, 404);
+    assert.equal(rows()[0].count, i);
+  }
+  const blocked = await p.view();
+  assert.equal(blocked.status, 429);
+  assert.ok(!blocked.data.document);
+  assert.equal(rows()[0].window_start, String(Math.floor(start / windowMs)));
+});
+
+await test("Rate limit stores only a hashed IP key and separates IP addresses", async () => {
+  await p.view(bad, "192.0.2.10");
+  await p.view(bad, "192.0.2.11");
+  assert.deepEqual(rows().map((r) => r.key).sort(), [`cv:${digest("192.0.2.10")}`, `cv:${digest("192.0.2.11")}`].sort());
+  assert.ok(rows().every((r) => !r.key.includes("192.0.2.")));
+  for (let i = 0; i < 30; i++) await p.view(bad, "192.0.2.10");
+  assert.equal((await p.view(bad, "192.0.2.10")).status, 429);
+  assert.equal((await p.view(bad, "192.0.2.11")).status, 404);
+});
+
+await test("Rate limit holds until the 15-minute window ends, then resets", async () => {
+  for (let i = 0; i < 31; i++) await p.view(bad);
+  now = start + windowMs - 1;
+  assert.equal((await p.view(bad)).status, 429);
+  now = start + windowMs;
+  assert.equal((await p.view()).status, 200);
+  assert.equal(rows()[0].count, 1);
+  assert.equal(rows()[0].window_start, String(Math.floor((start + windowMs) / windowMs)));
+});
+
+await test("Preview test marker uses a separate bucket; invalid markers use the IP bucket", async () => {
+  p.env.PREVIEW_MODE = "1";
+  await p.view({ ...bad, test_run: run });
+  await p.view({ ...bad, test_run: "invalid" });
+  await p.view({ ...bad, test_run: { run } });
+  const got = Object.fromEntries(rows().map((r) => [r.key, r.count]));
+  assert.deepEqual(got, { [`cv:${run}:${digest("192.0.2.10")}`]: 1, [`cv:${digest("192.0.2.10")}`]: 2 });
+});
+
+await test("Preview gate: client and staff link routes are unavailable outside preview", async () => {
+  for (const mode of [undefined, "0", "true"]) {
+    const env = { ...p.env, PREVIEW_MODE: mode };
+    assert.equal((await p.view({ token: p.token, test_run: run }, "192.0.2.10", env)).status, 404);
+    const request = new Request("https://preview.example/api/client-links");
+    const res = await p.handlePhase3(request, env, { id: "u", role: "owner" }, new URL(request.url));
+    assert.equal(res.status, 404);
+  }
+  assert.equal(rows().length, 0);
+});
+
+Date.now = realNow;
+p.db.close();
+console.log(`\nPHASE 3 RATE LIMIT SUITE: ${passed}/${passed + failed} passed`);
+if (failed) process.exit(1);

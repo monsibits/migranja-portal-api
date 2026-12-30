@@ -177,6 +177,20 @@ await test("C1: expired links show the same generic unavailable message", async 
   }
 });
 
+await test("Rate limit preview: 31 attempts in a separate test bucket return 429", async () => {
+  const limitRun = `p2qa-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`;
+  saved.runs.push(limitRun);
+  fs.writeFileSync(runsFile, JSON.stringify(saved, null, 2));
+  for (let i = 1; i <= 30; i++) {
+    const r = await req(null, "POST", "/api/client/view", { token: "x", test_run: limitRun });
+    assert(r.status === 404, `attempt ${i}: ${r.status}`);
+  }
+  const blocked = await req(null, "POST", "/api/client/view", { token: state.linkA.token, test_run: limitRun });
+  assert(blocked.status === 429 && !blocked.data.document, `attempt 31: ${blocked.status}`);
+  const other = await view(state.linkA.token);
+  assert(other.status === 200, `separate bucket ${other.status}`);
+});
+
 await test("Admin still cannot see finances", async () => {
   for (const p of ["/api/payments", "/api/accounting/pnl", "/api/finance/summary"]) {
     const r = await req(tAdmin, "GET", p);
