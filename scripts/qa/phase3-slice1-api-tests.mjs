@@ -58,9 +58,9 @@ const [tOwner, tAdmin, tStaff] = await Promise.all([login("owner"), login("admin
 const state = {};
 
 await test("Setup: two sample clients with quotes and a contract", async () => {
-  const qa = await req(tAdmin, "POST", "/api/quotes", {  client_name: `${run} Client A`, contact: "0917-000-0001", event_date: "2027-03-14", venue: "Grand Pavilion", discount: 1000, notes: `${run} INTERNAL NOTE A`, lines: [{ description: `${run} Package A`, qty: 1, unit_price: 50000 }] });
+  const qa = await req(tAdmin, "POST", "/api/quotes", {  client_name: `${run} Client A`, contact: "0917-000-0001", event_date: "2027-03-14", venue: "Grand Pavilion", discount: 1000, notes: `${run} INTERNAL NOTE A`, lines: [{ label: `${run} Package A`, qty: 1, unit_price: 50000 }] });
   assert(qa.status === 201, `quote A ${qa.status} ${JSON.stringify(qa.data)}`);
-  const qb = await req(tOwner, "POST", "/api/quotes", {  client_name: `${run} Client B`, contact: "0917-000-0002", event_date: "2027-04-20", venue: "Garden", notes: `${run} INTERNAL NOTE B`, lines: [{ description: `${run} Package B`, qty: 1, unit_price: 80000 }] });
+  const qb = await req(tOwner, "POST", "/api/quotes", {  client_name: `${run} Client B`, contact: "0917-000-0002", event_date: "2027-04-20", venue: "Garden", notes: `${run} INTERNAL NOTE B`, lines: [{ label: `${run} Package B`, qty: 1, unit_price: 80000 }] });
   assert(qb.status === 201, `quote B ${qb.status} ${JSON.stringify(qb.data)}`);
   state.qa = qa.data.quote; state.qb = qb.data.quote;
   const ca = await req(tOwner, "POST", "/api/contracts", {  client_name: `${run} Client A`, quote_id: state.qa.id, event_date: "2027-03-14", venue: "Grand Pavilion", total: 49000, deposit_due: 24500, terms: "Fifty percent reservation, balance due seven days before the event.", status: "signed" });
@@ -181,12 +181,30 @@ await test("Rate limit preview: 31 attempts in a separate test bucket return 429
   const limitRun = `p2qa-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`;
   saved.runs.push(limitRun);
   fs.writeFileSync(runsFile, JSON.stringify(saved, null, 2));
-  for (let i = 1; i <= 30; i++) {
-    const r = await req(null, "POST", "/api/client/view", { token: "x", test_run: limitRun });
-    assert(r.status === 404, `attempt ${i}: ${r.status}`);
-  }
-  const blocked = await req(null, "POST", "/api/client/view", { token: state.linkA.token, test_run: limitRun });
-  assert(blocked.status === 429 && !blocked.data.document, `attempt 31: ${blocked.status}`);
+  // Keep one connection so all attempts leave through the same address.
+  const https = await import("node:https");
+  const connection = new https.Agent({ keepAlive: true, maxSockets: 1 });
+  const send = (body) => new Promise((resolve, reject) => {
+    const data = JSON.stringify(body);
+    const r = https.request(API + "/api/client/view", {
+      method: "POST", agent: connection,
+      headers: { Origin: ORIGIN, "Content-Type": "application/json", "Content-Length": Buffer.byteLength(data) }
+    }, (res) => {
+      let text = "";
+      res.on("data", (chunk) => { text += chunk; });
+      res.on("end", () => { let parsed = {}; try { parsed = JSON.parse(text); } catch {} resolve({ status: res.statusCode, data: parsed }); });
+    });
+    r.on("error", reject);
+    r.end(data);
+  });
+  try {
+    for (let i = 1; i <= 30; i++) {
+      const r = await send({ token: "x", test_run: limitRun });
+      assert(r.status === 404, "attempt " + i + ": " + r.status);
+    }
+    const blocked = await send({ token: state.linkA.token, test_run: limitRun });
+    assert(blocked.status === 429 && !blocked.data.document, "attempt 31: " + blocked.status);
+  } finally { connection.destroy(); }
   const other = await view(state.linkA.token);
   assert(other.status === 200, `separate bucket ${other.status}`);
 });
