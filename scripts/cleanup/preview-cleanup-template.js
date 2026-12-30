@@ -428,6 +428,11 @@ const leftovers={
  testPosDeviceSessions:rows('pos_device_sessions').filter(r=>marker.test(r.test_run||'')||browser.test(r.device_id||'')).length,
  unselectedPhase2:Object.fromEntries(Object.keys(data).filter(t=>cols[t].includes('test_run')).map(t=>[t,rows(t).filter(r=>!selected[t].has(r.__rid)).length]).filter(([,n])=>n))
 };
+// Later steps may select or fully resolve rows that were initially uncertain.
+for(let i=uncertain.length-1;i>=0;i--){
+ const u=uncertain[i];
+ if(sel(u.table).some(r=>ident(u.table,r)===u.id))uncertain.splice(i,1);
+}
 if(dryRun)return {counts,total,kiyaCounts:Object.fromEntries([...kiyaRows].filter(([t,v])=>v.size).map(([t,v])=>[t,rows(t).filter(r=>v.has(r.__rid)&&selected[t].has(r.__rid)).length])),retained,uncertain,preserved,leftovers,events:sel('events').map(e=>e.title),digest:await digest(manifest)};
 if(!approved||approved!==await digest(manifest))throw new Error('Cleanup selection differs from the reviewed dry run');
 
