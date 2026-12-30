@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import { qaRateHeaders } from "./qa-rate-key.mjs";
+import { createLayoutRecorder } from "./phase3-slice2-layout.mjs";
 import crypto from "node:crypto";
 import target, { browserArgs, requirePreview } from "../test-target.mjs";
 requirePreview("phase3-slice2-browser-tests.mjs");
@@ -110,7 +111,9 @@ async function openClient(page, link) {
   assert(text.includes("Payment schedule"), `client page did not open: ${text.slice(0, 200)}`);
   await page.waitForTimeout(400);
 }
+const layout = createLayoutRecorder();
 async function capture(page, name, selector) {
+  await layout.check(page, name);
   for (const [size, vp] of sizes) {
     await page.setViewportSize(vp);
     await page.waitForTimeout(100);
@@ -302,6 +305,7 @@ try {
         await page.waitForSelector("text=Leads to follow up");
         const fu = await page.textContent("[data-sales-panel]");
         assert(/Quote expiry/.test(fu) && /Nothing is sent automatically/.test(fu), "follow-ups content");
+        await layout.check(page, `${role}-followups`);
         if (role === "owner") {
           for (const [size, vp] of sizes) {
             await page.setViewportSize(vp);
@@ -311,6 +315,7 @@ try {
         await page.evaluate(() => { window.location.hash = "#/sales?tab=proofs"; });
         if (role === "owner") {
           await page.waitForSelector("text=Payment proofs from clients");
+          await layout.check(page, "owner-proofs");
           const list = await req(tOwner, "GET", "/api/payment-proofs");
           const proof = (list.data.proofs || []).find((p) => p.contract_id === main.contract.id);
           assert(proof && proof.status === "pending", "uploaded proof not pending");
@@ -319,6 +324,7 @@ try {
           const detail = await page.textContent("[data-proof-detail]");
           assert(/record the payment manually/i.test(detail), "manual step missing");
           assert(detail.includes("2027-01-04") && detail.includes("2027-05-03"), "schedule missing from review");
+          await layout.check(page, "owner-proof-review");
           await page.setViewportSize(sizes[0][1]);
           await page.locator("[data-proof-detail]").screenshot({ path: `${shots}/owner-proof-review-390x844.png` });
           await page.setViewportSize(sizes[1][1]);
@@ -329,6 +335,7 @@ try {
           await signed.click();
           await page.waitForSelector("[data-signed-copy-doc]");
           assert((await page.textContent("[data-signed-copy-doc]")).includes("Sample Signer"), "owner signed copy");
+          await layout.check(page, "owner-signed-copy");
           for (const [size, vp] of sizes) {
             await page.setViewportSize(vp);
             await page.locator("[data-signed-copy-panel]").screenshot({ path: `${shots}/owner-signed-copy-${size}.png` });
@@ -340,6 +347,27 @@ try {
         }
       } finally { await context.close(); }
     }
+  });
+
+  await test("Layout: slice 2 screens have no overflow, 44px targets and 15px text; chart labels are at least 12px", async () => {
+    const { context, page } = await newPage({ width: 390, height: 844 });
+    try {
+      await layout.finish(async (record) => {
+        await page.goto(`${ORIGIN}/portal/`, { waitUntil: "domcontentloaded" });
+        await page.waitForSelector('input[name="email"]');
+        await page.fill('input[name="email"]', creds.owner.email);
+        await page.fill('input[name="password"]', creds.owner.password);
+        await page.click('[data-login-form] button[type="submit"]');
+        await page.waitForSelector("#app-screen:not([hidden])");
+        await page.evaluate(() => { window.location.hash = "#/dashboard"; });
+        await page.waitForSelector("svg.month-chart text", { state: "attached" });
+        for (const vp of [{ width: 390, height: 844 }, { width: 768, height: 1024 }, { width: 1024, height: 768 }]) {
+          await page.setViewportSize(vp);
+          await page.waitForTimeout(300);
+          await record(page, "owner dashboard");
+        }
+      });
+    } finally { await context.close(); }
   });
 
   await test("No page errors or CSP violations", async () => {
