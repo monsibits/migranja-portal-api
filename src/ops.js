@@ -1201,7 +1201,36 @@ async function createContract(request, env, user) {
   });
 }
 
+function cancellationReason(body) {
+  const raw = body.reason !== undefined ? body.reason : body.cancellation_reason;
+  return typeof raw === "string" ? raw.trim() : "";
+}
+
+function cancellationReasonRequired(request) {
+  return json({ error: "Give a reason for cancelling this contract (up to 500 characters).", code: "cancel_reason_required" }, 422, request);
+}
+
 async function patchContract(id, request, env, user) {
+  if (env.PREVIEW_MODE !== "1") return updateContract(id, request, env, user);
+  const copy = request.clone();
+  try {
+    return await updateContract(id, request, env, user);
+  } catch (err) {
+    // An invalid cancellation must still be rejected as invalid if a database read or write fails.
+    const body = await copy.json().catch(() => null);
+    if (body && typeof body === "object" && !Array.isArray(body) && body.status === "cancelled"
+        && requireOrigin(request)) {
+      const reason = cancellationReason(body);
+      if (!reason || reason.length > 500) {
+        console.error(JSON.stringify({ level: "error", path: new URL(request.url).pathname, method: request.method, message: String(err && err.message ? err.message : err) }));
+        return cancellationReasonRequired(request);
+      }
+    }
+    throw err;
+  }
+}
+
+async function updateContract(id, request, env, user) {
   if (!requireOrigin(request)) return json({ error: "This request is not allowed from that page." }, 403, request);
   const body = await readJson(request);
   const missing = requireBody(body, request);
@@ -1213,6 +1242,10 @@ async function patchContract(id, request, env, user) {
   const wasSigned = preview && (existing.status === "signed" || Boolean(await env.DB.prepare("SELECT 1 AS ok FROM signatures WHERE contract_id = ? LIMIT 1").bind(id).first()));
   if (wasSigned && body.status !== undefined) {
     const next = String(body.status);
+    if (next === "cancelled") {
+      const reason = cancellationReason(body);
+      if (!reason || reason.length > 500) return cancellationReasonRequired(request);
+    }
     if (next !== existing.status) {
       if (next !== "cancelled" || existing.status === "cancelled") {
         return json({ error: "This contract is signed. It can only be cancelled.", code: "contract_signed" }, 409, request);
@@ -1259,7 +1292,7 @@ async function patchContract(id, request, env, user) {
     if (msg.includes("contract:electronically_signed")) {
       return json({ error: "This contract is already signed. Its signed content cannot be changed." }, 409, request);
     }
-    if (msg.includes("contract:cancel_reason_required")) {
+    if (msg.includes("contract:cancel_reason_required") || (cancellation && msg.includes("CHECK constraint failed") && msg.includes("trim(reason)"))) {
       return json({ error: "Give a reason for cancelling this contract.", code: "cancel_reason_required" }, 422, request);
     }
     if (msg.includes("contract:status_locked") || (cancellation && msg.includes("contract_cancellations"))) {

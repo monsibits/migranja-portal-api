@@ -367,10 +367,28 @@ await test("S2-1: cancelling a signed contract requires a reason and is audited"
   assert(audit.status === 200, `audit ${audit.status}`);
   const entries = audit.data.entries.filter((e) => e.entity_id === id && e.action === "contract.cancel");
   assert(entries.length === 1 && JSON.parse(entries[0].detail).reason === reason && entries[0].role === "owner", "cancellation audit missing");
+  const stored = (await req(tOwner, "GET", "/api/contracts")).data.contracts.find((x) => x.id === id);
+  assert(stored && stored.status === "cancelled", "cancelled status was not saved");
   const reopen = await req(tOwner, "PATCH", `/api/contracts/${id}`, { status: "signed" });
   assert([409, 422].includes(reopen.status), `reopen cancelled contract ${reopen.status}`);
   const copy = await req(tOwner, "GET", `/api/contracts/${id}/signed-copy`);
   assert(copy.status === 200, `signed copy after cancellation ${copy.status}`);
+});
+
+await test("S2-1: blank or invalid cancellation reasons always return 422 and leave the contract signed", async () => {
+  const invalid = [
+    { reason: "" }, { reason: " " }, { reason: "   " }, { reason: "\t\n\r" },
+    { reason: "\u00a0\u3000" }, { reason: null }, { reason: 0 }, { reason: [] },
+    { cancellation_reason: "  " }, { reason: "x".repeat(501) }
+  ];
+  for (const extra of invalid) {
+    const r = await req(tOwner, "PATCH", `/api/contracts/${S.contract.id}`, { status: "cancelled", ...extra });
+    assert(r.status === 422 && r.data.code === "cancel_reason_required", `invalid reason ${JSON.stringify(extra).slice(0, 80)}: ${r.status}`);
+  }
+  const stored = (await req(tOwner, "GET", "/api/contracts")).data.contracts.find((x) => x.id === S.contract.id);
+  assert(stored && stored.status === "signed", "invalid cancellation changed the contract");
+  const audit = await req(tOwner, "GET", "/api/audit?limit=100");
+  assert(!audit.data.entries.some((e) => e.entity_id === S.contract.id && e.action === "contract.cancel"), "invalid cancellation was audited as cancelled");
 });
 
 // Record this run's documents for cleanup.
