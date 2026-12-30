@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import crypto from "node:crypto";
 import target, { requirePreview } from "../test-target.mjs";
+import { qaRateHeaders } from "./qa-rate-key.mjs";
 requirePreview("phase3-slice1-api-tests.mjs");
 
 const API = target.api;
@@ -32,7 +33,7 @@ async function login(role) {
 async function req(token, method, path, body, extra = {}) {
   const res = await fetch(`${API}${path}`, {
     method,
-    headers: { Origin: ORIGIN, ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body !== undefined ? { "Content-Type": "application/json" } : {}), ...extra },
+    headers: { Origin: ORIGIN, ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body !== undefined ? { "Content-Type": "application/json" } : {}), ...qaRateHeaders(), ...extra },
     body: body !== undefined ? JSON.stringify(body) : undefined
   });
   const text = await res.text();

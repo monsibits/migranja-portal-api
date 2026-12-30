@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { qaRateHeaders } from "./qa-rate-key.mjs";
 import crypto from "node:crypto";
 import target, { browserArgs, requirePreview } from "../test-target.mjs";
 requirePreview("phase3-slice2-browser-tests.mjs");
@@ -24,7 +25,7 @@ async function login(role) {
 async function req(token, method, path, body) {
   const res = await fetch(`${API}${path}`, {
     method,
-    headers: { Origin: ORIGIN, ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
+    headers: { Origin: ORIGIN, ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body !== undefined ? { "Content-Type": "application/json" } : {}), ...qaRateHeaders() },
     body: body !== undefined ? JSON.stringify(body) : undefined
   });
   return { status: res.status, data: await res.json().catch(() => ({})) };
@@ -89,9 +90,9 @@ async function newPage(viewport, clock = false) {
     if (r.method() === "POST" && u.origin === API && /^\/api\/(client\/|client-links)/.test(u.pathname)) {
       const body = JSON.parse(r.postData() || "{}");
       body.test_run = run;
-      return route.continue({ postData: JSON.stringify(body) });
+      return route.continue({ postData: JSON.stringify(body), headers: { ...r.headers(), ...qaRateHeaders() } });
     }
-    return route.continue();
+    return route.continue({ headers: { ...r.headers(), ...qaRateHeaders() } });
   });
   const page = await context.newPage();
   page.setDefaultTimeout(15000);

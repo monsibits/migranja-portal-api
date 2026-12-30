@@ -81,6 +81,34 @@ await test("Preview gate: client and staff link routes are unavailable outside p
   assert.equal(rows().length, 0);
 });
 
+
+await test("QA key: matching preview header uses a separate bucket per test run", async () => {
+  p.env.QA_RATE_KEY = "local-test-key";
+  for (let i = 0; i < 31; i++) await p.view({ ...bad, test_run: run });
+  assert.equal((await p.view({ ...bad, test_run: run })).status, 429);
+  const keyed = await p.view({ token: p.token, test_run: run }, "192.0.2.10", p.env, { "X-QA-Rate-Key": "local-test-key" });
+  assert.equal(keyed.status, 200);
+  const other = await p.view({ token: p.token, test_run: "p2qa-1798631470170-ffff" }, "192.0.2.10", p.env, { "X-QA-Rate-Key": "local-test-key" });
+  assert.equal(other.status, 200);
+  const keys = rows().map((r) => r.key).sort();
+  assert.deepEqual(keys, [`cv:${digest("192.0.2.10")}`, `qa:${run}`, "qa:p2qa-1798631470170-ffff"].sort());
+  assert.equal((await p.view({ ...bad, test_run: run })).status, 429);
+});
+
+await test("QA key: wrong header, missing secret, or non-preview mode stays on the public IP bucket", async () => {
+  p.env.QA_RATE_KEY = "local-test-key";
+  for (let i = 0; i < 31; i++) await p.view(bad);
+  assert.equal((await p.view({ token: p.token, test_run: run }, "192.0.2.10", p.env, { "X-QA-Rate-Key": "wrong-key" })).status, 429);
+  assert.ok(rows().every((r) => r.key.startsWith("cv:")), "wrong key opened a test bucket");
+  const noSecret = { ...p.env, QA_RATE_KEY: undefined };
+  assert.equal((await p.view({ token: p.token, test_run: run }, "192.0.2.10", noSecret, { "X-QA-Rate-Key": "local-test-key" })).status, 429);
+  assert.ok(rows().every((r) => r.key.startsWith("cv:")), "missing secret opened a test bucket");
+  const outside = { ...p.env, PREVIEW_MODE: "0", QA_RATE_KEY: "local-test-key" };
+  // Outside preview the client route is closed, so the header cannot open a bucket there.
+  assert.equal((await p.view({ token: p.token, test_run: run }, "192.0.2.10", outside, { "X-QA-Rate-Key": "local-test-key" })).status, 404);
+  assert.ok(rows().every((r) => r.key.startsWith("cv:")));
+});
+
 Date.now = realNow;
 p.db.close();
 console.log(`\nPHASE 3 RATE LIMIT SUITE: ${passed}/${passed + failed} passed`);

@@ -28,10 +28,10 @@ export function localClientPortal() {
   const hash = crypto.createHash("sha256").update(token).digest("hex");
   db.prepare("INSERT INTO client_links (id, token_hash, quote_id, expires_at, is_sample, created_at) VALUES ('00000000-0000-0000-0000-000000000001',?,'q1',?,1,?)")
     .run(hash, new Date(Date.now() + 30 * 86400000).toISOString(), now);
-  async function view(body = { token }, ip = "192.0.2.10", environment = env) {
+  async function view(body = { token }, ip = "192.0.2.10", environment = env, extraHeaders = {}) {
     const request = new Request("https://preview.example/api/client/view", {
       method: "POST",
-      headers: { "Content-Type": "application/json", Origin: "https://migranja-preview.pages.dev", "CF-Connecting-IP": ip },
+      headers: { "Content-Type": "application/json", Origin: "https://migranja-preview.pages.dev", "CF-Connecting-IP": ip, ...extraHeaders },
       body: JSON.stringify(body)
     });
     const res = await handleClientPortal(request, environment, new URL(request.url));

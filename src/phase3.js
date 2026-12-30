@@ -166,11 +166,30 @@ export async function handlePhase3(request, env, user, url) {
   return json({ error: "Not found." }, 404, request);
 }
 
-async function bumpViewLimit(env, request) {
+async function sameSecret(given, expected) {
+  if (typeof given !== "string" || typeof expected !== "string" || !given || !expected) return false;
+  const [a, b] = await Promise.all([
+    crypto.subtle.digest("SHA-256", new TextEncoder().encode(given)),
+    crypto.subtle.digest("SHA-256", new TextEncoder().encode(expected))
+  ]);
+  const left = new Uint8Array(a);
+  const right = new Uint8Array(b);
+  let diff = left.length ^ right.length;
+  for (let i = 0; i < left.length; i += 1) diff |= left[i] ^ right[i];
+  return diff === 0;
+}
+
+async function bumpViewLimit(env, request, body) {
   const ipHash = await sha256Hex(`client-view:${clientIp(request) || "unknown"}`);
   const windowStart = String(Math.floor(Date.now() / VIEW_WINDOW_MS));
   // The public per-IP limit always applies. Caller-supplied markers never select another bucket.
-  const key = `cv:${ipHash.slice(0, 32)}`;
+  // A separate test bucket is used only on preview when the request carries the server-side QA key.
+  let key = `cv:${ipHash.slice(0, 32)}`;
+  const offered = request.headers.get("X-QA-Rate-Key") || "";
+  if (previewOnly(env) && offered && await sameSecret(offered, env.QA_RATE_KEY || "")) {
+    const marker = body && typeof body.test_run === "string" && TEST_RUN_RE.test(body.test_run) ? body.test_run : "shared";
+    key = `qa:${marker}`;
+  }
   const row = await env.DB.prepare(
     `INSERT INTO rate_limits (key, count, window_start) VALUES (?, 1, ?)
      ON CONFLICT(key) DO UPDATE SET
@@ -316,7 +335,7 @@ export async function handleClientPortal(request, env, url) {
   if (!originAllowed(request)) return json({ error: "This request is not allowed from that page." }, 403, request);
   if (url.search) return json({ message: UNAVAILABLE }, 404, request);
   const body = await readJson(request);
-  if (await bumpViewLimit(env, request)) {
+  if (await bumpViewLimit(env, request, body)) {
     return json({ message: "Too many tries for now. Please wait a few minutes and try again. Salamat po!" }, 429, request);
   }
   const token = body && typeof body.token === "string" ? body.token : "";
@@ -708,7 +727,7 @@ async function readClientRequest(env, request, url) {
   if (!originAllowed(request)) return { response: json({ error: "This request is not allowed from that page." }, 403, request) };
   if (url.search) return { response: json({ message: UNAVAILABLE }, 404, request) };
   const body = await readJson(request);
-  if (await bumpViewLimit(env, request)) {
+  if (await bumpViewLimit(env, request, body)) {
     return { response: json({ message: "Too many tries for now. Please wait a few minutes and try again. Salamat po!" }, 429, request) };
   }
   const token = body && typeof body.token === "string" ? body.token : "";
