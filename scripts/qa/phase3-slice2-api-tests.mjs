@@ -229,6 +229,47 @@ await test("Editing a contract automatically creates a new version; signing requ
   assert(locked.status === 409, `editing signed contract ${locked.status}`);
 });
 
+await test("S2-2: PDF proofs drop trailing data and metadata and are served as attachments", async () => {
+  const xmp = "<x:xmpmeta>XMP-PRIVATE-AUTHOR</x:xmpmeta>";
+  const content = "BT (Visible payment) Tj ET";
+  const cleanBase = [
+    "%PDF-1.4",
+    "1 0 obj\n<< /Type /Catalog /Pages 2 0 R /Metadata 5 0 R >>\nendobj",
+    "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj",
+    "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 6 0 R >>\nendobj",
+    "4 0 obj\n<< /Title (PRIVATE-TITLE (nested)) /Author (PRIVATE-AUTHOR) >>\nendobj",
+    `5 0 obj\n<< /Type /Metadata /Subtype /XML /Length ${xmp.length} >>\nstream\n${xmp}\nendstream\nendobj`,
+    `6 0 obj\n<< /Length ${content.length} >>\nstream\n${content}\nendstream\nendobj`,
+    "xref\n0 1\n0000000000 65535 f ",
+    "trailer\n<< /Root 1 0 R /Info 4 0 R >>\nstartxref\n0\n%%EOF\n"
+  ].join("\n");
+  for (const [label, base, expected] of [
+    ["simple", cleanBase, "stripped"],
+    ["complex", cleanBase.replace("/Info 4 0 R", "/Info 4 0 R /Prev 0"), "truncated-only"]
+  ]) {
+    const upload = await req(null, "POST", "/api/client/proof", {
+      token: S.link.token, file_base64: Buffer.from(base + "<script>trailing</script>").toString("base64"),
+      filename: "proof.pdf", test_run: run
+    });
+    assert(upload.status === 201, `${label} upload ${upload.status} ${JSON.stringify(upload.data)}`);
+    assert(upload.data.proof.pdf_metadata === expected, `${label} metadata result ${JSON.stringify(upload.data)}`);
+    const detail = await req(tOwner, "GET", `/api/payment-proofs/${upload.data.proof.id}`);
+    assert(detail.status === 200, `detail ${detail.status}`);
+    assert(/^attachment;/.test(detail.headers.get("content-disposition") || ""), "missing attachment disposition");
+    assert(detail.headers.get("x-content-type-options") === "nosniff", "missing nosniff");
+    const stored = Buffer.from(detail.data.proof.file_data_url.split(",")[1], "base64").toString("latin1");
+    assert(stored.length === base.length && stored.endsWith("%%EOF\n") && !stored.includes("trailing"), `${label} trailing data`);
+    assert(stored.includes(content), "document content changed");
+    if (label === "simple") {
+      for (const secret of ["PRIVATE-TITLE", "PRIVATE-AUTHOR", "XMP-PRIVATE-AUTHOR", "/Info", "/Metadata"]) assert(!stored.includes(secret), `kept ${secret}`);
+    } else {
+      assert(stored === base, "fallback should only truncate");
+      const audit = await req(tOwner, "GET", "/api/audit?limit=100");
+      assert(audit.data.entries.some((e) => e.entity_id === upload.data.proof.id && e.action === "payment_proof.pdf_truncated_only"), "fallback not recorded");
+    }
+  }
+});
+
 await test("C8: a revoked link blocks viewing, uploads, signing and signed copies", async () => {
   const c = await req(tOwner, "POST", "/api/contracts", { client_name: `${run} Revoked Client`, total: 20000, deposit_due: 10000 });
   const l = await req(tOwner, "POST", "/api/client-links", { contract_id: c.data.contract.id, test_run: run });

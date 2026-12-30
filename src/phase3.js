@@ -9,6 +9,7 @@ import {
   sha256Hex,
   todayISO
 } from "./index.js";
+import { cleanProofPdf } from "./proof-pdf.js";
 
 // Phase 3 slice 1: private client links and the client document view.
 // The raw token is returned once, when a link is created. Only its SHA-256 hash is stored.
@@ -617,9 +618,15 @@ async function clientProofUpload(env, request, link, body) {
   const mime = detectProofType(bytes);
   if (!mime) return json({ error: "Only JPG, PNG or PDF files are accepted." }, 415, request);
   if (body.mime && body.mime !== mime) return json({ error: "The file type does not match its contents. Please send a JPG, PNG or PDF." }, 415, request);
+  let pdfMetadata = null;
   try {
     if (mime === "image/jpeg") bytes = stripJpeg(bytes);
     if (mime === "image/png") bytes = stripPng(bytes);
+    if (mime === "application/pdf") {
+      const cleaned = cleanProofPdf(bytes);
+      bytes = cleaned.bytes;
+      pdfMetadata = cleaned.metadata;
+    }
   } catch { return json({ error: "That file could not be read. Please send another JPG, PNG or PDF." }, 400, request); }
   const contract = await contractForLink(env, link);
   const note = typeof body.note === "string" ? body.note.trim().slice(0, PROOF_NOTE_MAX) : null;
@@ -629,7 +636,7 @@ async function clientProofUpload(env, request, link, body) {
   const proofId = randomId();
   const attachmentId = randomId();
   const now = isoNow();
-  await env.DB.batch([
+  const statements = [
     env.DB.prepare(
       `INSERT INTO attachments (id, entity, entity_id, event_id, storage_backend, filename, mime, bytes, uploaded_by, created_at, is_sample)
        VALUES (?, 'payment_proof', ?, ?, 'd1_preview', ?, ?, ?, NULL, ?, 1)`
@@ -641,8 +648,12 @@ async function clientProofUpload(env, request, link, body) {
     ).bind(proofId, link.id, contract ? contract.id : null, link.quote_id || (contract && contract.quote_id) || null, attachmentId, now, marker.run),
     env.DB.prepare("INSERT INTO payment_proof_files (proof_id, mime, bytes, filename, note, is_sample, created_at, test_run) VALUES (?, ?, ?, ?, ?, 1, ?, ?)")
       .bind(proofId, mime, bytes.length, filename, note, now, marker.run)
-  ]);
-  return json({ proof: { id: proofId, status: "pending", mime }, message: "Salamat! We received your payment proof. Our team will check it and record your payment. Your balance will update after that." }, 201, request);
+  ];
+  if (pdfMetadata === "truncated-only") {
+    statements.push(auditStmt(env, null, "payment_proof.pdf_truncated_only", "payment_proof", proofId, "PDF was truncated after its last %%EOF. Metadata was retained because this PDF could not be safely rewritten.", request, 1));
+  }
+  await env.DB.batch(statements);
+  return json({ proof: { id: proofId, status: "pending", mime, ...(pdfMetadata ? { pdf_metadata: pdfMetadata } : {}) }, message: "Salamat! We received your payment proof. Our team will check it and record your payment. Your balance will update after that." }, 201, request);
 }
 
 async function clientSign(env, request, link, body) {
@@ -858,7 +869,7 @@ async function proofDetail(request, env, user, id) {
   if (p.contract_id) contract = await env.DB.prepare("SELECT * FROM contracts WHERE id = ?").bind(p.contract_id).first();
   else if (p.quote_id) contract = await env.DB.prepare("SELECT * FROM contracts WHERE quote_id = ? ORDER BY created_at DESC LIMIT 1").bind(p.quote_id).first();
   const schedule = await scheduleFor(env, contract, p.quote_id ? { id: p.quote_id } : null);
-  return json({
+  const response = json({
     proof: {
       id: p.id, status: p.status, created_at: p.created_at, mime: p.mime, bytes: p.bytes, filename: p.filename, note: p.note,
       contract_id: contract ? contract.id : null, contract_number: contract ? contract.number : null, client_name: contract ? contract.client_name : null,
@@ -867,6 +878,11 @@ async function proofDetail(request, env, user, id) {
     schedule,
     next_step: "Check the proof against the schedule, then record the payment manually in Sales → Payments. Marking the proof as reviewed does not record a payment."
   }, 200, request);
+  const ext = { "application/pdf": "pdf", "image/jpeg": "jpg", "image/png": "png" }[p.mime] || "bin";
+  const safe = String(p.filename || `payment-proof.${ext}`).replace(/[^\w.\- ]/g, "_");
+  response.headers.set("Content-Disposition", `attachment; filename="${safe}"`);
+  response.headers.set("X-Content-Type-Options", "nosniff");
+  return response;
 }
 
 async function reviewProof(request, env, user, id) {
