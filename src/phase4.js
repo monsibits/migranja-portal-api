@@ -55,7 +55,7 @@ async function oversight(request, env, user, url) {
   const installments = await p4Rows(env, `SELECT s.id, s.event_id, s.contract_id, s.kind, s.due_date,
       COALESCE(s.event_id, ct.event_id) AS event_id,
       MAX(0, COALESCE(s.amount_cents, s.amount * 100) - COALESCE(x.paid_cents, 0)) AS remaining_cents,
-      COALESCE(ct.client_name, e.client, e.title, '') AS client_name, ct.number AS contract_number
+      COALESCE(ct.client_name, e.client, e.title, '') AS client_name, ct.number AS contract_number, e.id AS event_exists
     FROM payment_schedule s
     LEFT JOIN phase2_schedule x ON x.id = s.id
     LEFT JOIN contracts ct ON ct.id = s.contract_id
@@ -127,7 +127,7 @@ async function oversight(request, env, user, url) {
       id: r.id, label: `${r.client_name || "Client"}${r.contract_number ? ` · ${r.contract_number}` : ""} · ${r.kind}`, due_date: r.due_date,
       amount: p4Pesos(r.remaining_cents),
       event_id: r.event_id,
-      href: r.event_id ? `#/events?sheet=${encodeURIComponent(r.event_id)}&payment=${encodeURIComponent(r.id)}`
+      href: r.event_id && r.event_exists ? `#/events?sheet=${encodeURIComponent(r.event_id)}&payment=${encodeURIComponent(r.id)}`
         : r.contract_id ? `${contractLink(r.contract_id)}&payment=${encodeURIComponent(r.id)}` : `#/sales?tab=payments&payment=${encodeURIComponent(r.id)}`
     })),
     open_incidents: openIncidents.map((r) => ({
