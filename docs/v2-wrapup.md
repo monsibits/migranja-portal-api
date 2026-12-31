@@ -74,3 +74,73 @@ Use only preview and name new records **SAMPLE**. Sign out between roles or use 
 7. **Post-event report.** As Owner, open `#/post-event-report` for the event. Resolve any remaining incidents or checklists, add internal feedback, download the CSV and print the A4 report. As Admin and assigned Staff, open the same report and exports and confirm no money appears.
 8. **Owner — oversight.** Open `#/oversight`, move between weeks, open an exception link and confirm it reaches the right record. Check the audit log for the actions taken.
 9. **Role checks and logout.** As Admin and Staff, confirm `#/oversight` is refused, and as Staff confirm an unassigned event's report is refused. Repeat key screens at phone and iPad sizes. Log out as Staff and confirm downloaded offline data is cleared. Record the IDs of any new test data so it can be cleaned up after a dry run.
+
+## E2E fix round
+
+31 December 2026 (Asia/Manila). Preview only, sample data, ₱0 added cost. No live writes and no DNS changes. Current cache: **`mg-portal-shell-v2-p26`**.
+
+### End-to-end findings
+
+| Item | Resolution | Commits |
+|---|---|---|
+| E2E-1 | Staff can see and open only events where they are assigned. Staff home now filters assignments in the database before applying the 30-event limit. Offline downloads are refreshed to remove events and proofs Staff should no longer have. | API `2492f20`, `0482525`; site `1f3f98f` |
+| E2E-2 | Payment proofs are Owner-only and excluded from galleries, offline bundles and reports. | API `2492f20`; site `1f3f98f` |
+| E2E-3 | New payments are allocated to the chosen installment or the next open ones; an unallocated payment shows a warning. | API `635c89b`; site `ee3a479` |
+| E2E-4 | Tables become stacked cards on small screens. Roster dates stay together, long quote and contract numbers wrap, and print headers wrap normally. | API `c87e837`; site `ee3a479`, `32b8a57`, `a78eef3`, `21a666a`, `e8a03aa` |
+| E2E-5 | Staff and client portals share date, status and currency formats. Signed copies show verification details in a collapsed section, with readable text. | site `984ec2b`, `5b744a0` |
+| E2E-6 | Matching icons, aligned KPI cards, cleaner headers and a more compact mobile demo banner. | site `e718512` |
+| E2E-7 | Removed older preview test data, including Kiya and recheck rows. POS now shows six sample catalog items. Fifteen Phase 4 fixture records received readable SAMPLE labels without changing amounts or identifiers. | Preview data only |
+
+### Kiya's recheck
+
+- Refunds reopen installments starting with the latest one and working backward (API `d2235af`, migration `0015`).
+- Refunds above the amount received and payments above the outstanding balance return 400 and save nothing (`d2235af`).
+- In chosen-installment mode, any excess carries over to the next open installments (`d2235af`).
+- Roster dates no longer break across lines (site `32b8a57`).
+
+### Release readiness (Group D)
+
+- **Sample and real data:** payment proofs, signatures and follow-ups take their sample flag from trusted context (API `68c857c`, `859040c`).
+- **Migration rehearsal:** all 10 migrations from 0006 through 0015 passed locally on a copy of the live schema with synthetic data. The database went from 46 to 82 tables, with no differences in existing data, integrity OK and 0 foreign-key issues (`87ea033`, `0482525`; `docs/v2-migration-rehearsal.json`).
+- **Restore test:** local export and restore passed for 81 tables and 84/84 rows (`cad8b56`).
+- **Readiness document:** `docs/v2-go-live-readiness.md` records go-live steps, rollback and decisions (`fe161a3`).
+
+### Commits and preview deployments
+
+- Additional test and fixture commits: API `3837009`, `9e6de1e`, `448315b`, `e32a92d`, `bf68d56`, `5ef66a3`, `3285d1e`, `05879b2`. Cache-only site commits: `de39a56` (p23), `7588b53` (p24). All code is on `preview-v2`.
+- Worker preview, current: **`94b85d91-1abe-49aa-bc4f-86b0d81fc924`**, version `06558ba9-c501-4ebe-9022-ba05139ebe74` (1:10 PM). Earlier in this round: `a3b2abec-17d7-4b29-9020-e058d6fa8033` and `d8a5f67c-6d2b-42b8-80d2-2f2da1a318a6`.
+- Pages preview, current p26: **`71b5e99a-d14c-46f6-ad99-82683810bf3b`**. Earlier: p25 `172ab7b2-ac15-4415-b0b5-0e30c33fafeb`, p24 `54a6c872-6e70-4d13-892e-565d37e1056b`, p22 `fc7ab5b3-4c8f-4127-b257-cc07f60ab922`. Branch `preview`.
+
+### Tests
+
+**36/36 suites passed, 393/393 checks**, using the latest result of each suite. The full run was on p25; only failed suites were rerun, and the client signed-copy and access suites finished on p26. The earlier p25 cache-version assertions were updated to p26 in the test files. Logs: `/workspace/migranja-v2/e2e-fix/p25/`.
+
+| Phase | Suites | Passed |
+|---|---|---|
+| 0 | 2 | **101/101** |
+| 1 | 6 | **56/56** |
+| 2 | 7 | **49/49** |
+| 3 | 9 | **45/45** |
+| 4 | 8 | **114/114** |
+| End-to-end access, payments, refunds and responsive layout | 4 | **28/28** |
+
+Phase 3 includes a supplementary layout run that exited successfully without writing separate check results. D8 also passed at 390, 768 and 1024 pixels.
+
+Two preview fixture data problems were corrected during this round: Phase 4 fixture sales and installments were missing their matching payment, ledger or allocation records, and unrelated Phase 2 test sales had been attached to a report fixture event.
+
+### Cleanup and live check
+
+- Initial cleanup: dry run 770 rows; applied, 770 deleted. Audit log unchanged at 7,365.
+- Final cleanup: dry run **2,380 rows**; applied, **2,380 deleted**, 16 client links revoked, 0 errors and 0 foreign-key issues. `audit_log` stayed at **8,408 rows**, and the Phase 4 fixtures were kept (8 events, 8 payments, 7 POS sales and 7 contracts).
+- A follow-up dry run found 5 leftover sample purchase-order lines pointing to removed test inventory. Those 5 lines and their 5 sample purchase orders were then removed, for **2,390 rows** in the final cleanup overall.
+- **A3:** read-only check at 1:15 PM (Manila) found **0 differences across all 46 live tables** compared with `/workspace/migranja-v2/phase2/live-before.json`.
+- **Post-cleanup smoke tests on p26:** API smoke 52/52; UI smoke 48/48 routes, plus the deployed-version check. The deployed site matches `5b744a0`.
+
+### Needs Simon
+
+- Approve or defer going live, including backup and release timing. Live migrations must now include **0015** as well as 0006–0014.
+- Decide on Google Drive or other private production storage for photos, payment proofs and signed documents.
+- Decide how to handle BIR official receipts and invoices.
+- Decide backup retention and data-retention rules, and approve the removal of live sample data before launch.
+- Arrange testing on physical iPads and staff onboarding.
+- Reconcile the preview migration history, where `d1_migrations` records only 0001–0007, before relying on that table for release planning.

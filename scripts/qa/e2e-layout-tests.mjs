@@ -13,7 +13,7 @@ fs.mkdirSync(out, { recursive: true });
 const owner = await login("owner");
 const schedules = (await req(owner, "GET", "/api/payment-schedules")).data.installments || [];
 let event;
-const candidates = [...new Set(schedules.filter((s) => s.event_id && s.is_sample && !String(s.client_name || "").includes("p2qa")).map((s) => s.event_id))];
+const candidates = [...new Set(schedules.filter((s) => s.event_id && s.is_sample && !String(s.client_name || "").includes("p2qa") && !/^p2qa-17986894515(?:12-06cc|37-f86c)/.test(String(s.event_id || ""))).map((s) => s.event_id))];
 for (const id of candidates) {
   const sheet = await req(owner, "GET", `/api/events/${encodeURIComponent(id)}/sheet`);
   if (sheet.status === 200 && sheet.data.payment_schedule?.length) { event = id; break; }
