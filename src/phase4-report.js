@@ -81,7 +81,12 @@ async function p4rBuild(request, env, user, eventId, operationalOnly = false) {
     }
   };
   if (manager) {
-    report.feedback = await env.DB.prepare("SELECT f.note, f.rating, f.updated_at, u.name AS saved_by FROM post_event_feedback f LEFT JOIN users u ON u.id = f.created_by WHERE f.event_id = ?").bind(eventId).first() || null;
+    report.feedback = await env.DB.prepare(`SELECT f.note, f.rating, f.updated_at, u.name AS saved_by
+      FROM post_event_feedback f
+      LEFT JOIN users u ON u.id = COALESCE(f.updated_by,
+        (SELECT a.user_id FROM audit_log a WHERE a.entity = 'post_event_feedback' AND a.entity_id = f.event_id ORDER BY a.at DESC, a.rowid DESC LIMIT 1),
+        f.created_by)
+      WHERE f.event_id = ?`).bind(eventId).first() || null;
   }
   if (user.role === "owner" && !operationalOnly) {
     const payments = await p4rRows(env, `SELECT id, receipt_no, kind, method, received_at,
@@ -177,10 +182,10 @@ async function p4rFeedback(request, env, user, eventId) {
   const sample = user.is_sample || event.is_sample || testRun ? 1 : 0;
   const now = isoNow();
   await env.DB.batch([
-    env.DB.prepare(`INSERT INTO post_event_feedback (event_id, note, rating, is_sample, created_at, created_by, updated_at, test_run)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(event_id) DO UPDATE SET note = excluded.note, rating = excluded.rating, updated_at = excluded.updated_at`)
-      .bind(eventId, note.trim(), rating, sample, now, user.id, now, testRun),
+    env.DB.prepare(`INSERT INTO post_event_feedback (event_id, note, rating, is_sample, created_at, created_by, updated_at, test_run, updated_by)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(event_id) DO UPDATE SET note = excluded.note, rating = excluded.rating, updated_at = excluded.updated_at, updated_by = excluded.updated_by`)
+      .bind(eventId, note.trim(), rating, sample, now, user.id, now, testRun, user.id),
     auditStmt(env, user, "update", "post_event_feedback", eventId, "Internal post-event feedback saved", request, sample)
   ]);
   return json({ ok: true }, 200, request);

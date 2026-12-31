@@ -118,6 +118,31 @@ try {
         assert.match(text, /Late/i);
         await roster.locator("[data-assignment-details] > summary").click();
         await layout(page, "[data-event-staff]", role === "owner" ? "roster" : "roster-admin");
+        assert.equal(await page.locator("#main h2").filter({ hasText: /^Staff assignment$/ }).count(), 0);
+        for (const [width, height] of sizes) {
+          await page.setViewportSize({ width, height });
+          await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+          const result = await roster.evaluate((section) => {
+            const box = section.getBoundingClientRect();
+            const wrap = section.querySelector(".table-wrap");
+            const problems = [];
+            if (wrap.scrollWidth > wrap.clientWidth + 1) problems.push(`roster scrolls sideways: ${wrap.scrollWidth}>${wrap.clientWidth}`);
+            for (const row of section.querySelectorAll("[data-event-roster] tbody tr")) {
+              if (getComputedStyle(row).display !== "block") problems.push("roster row is not a card");
+              for (const el of row.querySelectorAll('td, button')) {
+                const r = el.getBoundingClientRect();
+                if (!r.width || r.left < box.left - 1 || r.right > box.right + 1 || r.left < -1 || r.right > innerWidth + 1)
+                  problems.push(`roster content outside section: ${el.textContent.trim()}`);
+                if (el.tagName === "BUTTON" && (r.width < 43.5 || r.height < 43.5)) problems.push("small roster button");
+              }
+            }
+            return problems;
+          });
+          assert.deepEqual(result, [], `${role} ${width}x${height}`);
+          for (const button of await roster.locator("[data-edit-assignment], [data-remove-assignment]").all()) {
+            await button.click({ trial: true });
+          }
+        }
 
         // Overlap is reported in the form and creates nothing.
         if (role === "owner") {
@@ -185,7 +210,7 @@ try {
       assert.doesNotMatch(offlineReport, money);
 
       const keys = await page.evaluate(() => caches.keys());
-      assert.deepEqual(keys, ["mg-portal-shell-v2-p17"]);
+      assert.deepEqual(keys, ["mg-portal-shell-v2-p18"]);
       const cachedApi = await page.evaluate(async () => {
         const urls = [];
         for (const k of await caches.keys()) for (const r of await (await caches.open(k)).keys()) if (new URL(r.url).pathname.startsWith("/api/")) urls.push(r.url);
@@ -236,6 +261,34 @@ try {
         assert.match(printed, /Run sheet/);
         if (role === "owner") assert.match(printed, /Event profit/); else assert.doesNotMatch(printed, /₱|Event profit|POS sales/);
         if (role === "staff") assert.doesNotMatch(printed, /Internal feedback/);
+        const printProblems = await root.evaluate((el) => {
+          const problems = [];
+          for (const cell of el.querySelectorAll("td, th")) {
+            const st = getComputedStyle(cell);
+            if (st.overflowWrap !== "normal" || st.wordBreak !== "normal") problems.push(`print cell can break words: ${cell.textContent}`);
+          }
+          for (const date of el.querySelectorAll(".per-nowrap")) {
+            const range = document.createRange();
+            range.selectNodeContents(date);
+            const rects = [...range.getClientRects()].filter((r) => r.width > 0);
+            if (new Set(rects.map((r) => Math.round(r.top))).size > 1) problems.push(`split date: ${date.textContent}`);
+            if (getComputedStyle(date).whiteSpace !== "nowrap") problems.push(`date can wrap: ${date.textContent}`);
+          }
+          for (const t of el.querySelectorAll("table")) {
+            if (getComputedStyle(t).breakInside !== "avoid") problems.push("print table can split");
+            const box = el.getBoundingClientRect(), r = t.getBoundingClientRect();
+            if (r.right > box.right + 1) problems.push("print table overflows report");
+          }
+          for (const row of el.querySelectorAll("tbody tr")) if (getComputedStyle(row).breakInside !== "avoid") problems.push("print row can split");
+          if (!el.querySelector('[data-report-section="staff"] .per-nowrap')) problems.push("staff dates not protected");
+          return problems;
+        });
+        assert.deepEqual(printProblems, []);
+        if (role === "owner") await page.pdf({ path: `${out}/report-print-${await page.evaluate(() => innerWidth)}.pdf`, format: "A4", printBackground: true });
+        if (role !== "staff") {
+          const saved = (await req(owner, "GET", `/api/post-event-report/${encodeURIComponent(id)}`)).data.report.feedback?.saved_by;
+          if (saved) assert.ok((await root.locator("[data-feedback-saved-by]").innerText()).includes(saved));
+        }
       } finally { await context.close(); }
     });
   }

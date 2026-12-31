@@ -154,6 +154,35 @@ await test("D7: Owner and Admin share one internal feedback record; Staff cannot
   assert.doesNotMatch((await csv(tokens.staff)).text, /confidential feedback/);
 });
 
+await test("Fix round: last feedback editor, date error text and oversight role checks", async () => {
+  const names = {};
+  for (const role of ["admin", "owner"]) {
+    assert.equal((await req(tokens[role], "PUT", `${path}/feedback`, { note: "SAMPLE confidential feedback", rating: 5 })).status, 200);
+    const f = (await req(tokens.owner, "GET", path)).data.report.feedback;
+    assert.ok(f.saved_by, `${role} not shown as editor`);
+    names[role] = f.saved_by;
+  }
+  assert.notEqual(names.admin, names.owner);
+
+  for (const date of ["2026-02-30", "not-a-date"]) {
+    const r = await req(tokens.owner, "POST", "/api/event-staff", { event_id: id, staff_id: "3f19e8c2-6a54-4b80-9d27-c1e5a0b84731", role: "Server", date, call_time: "09:00", end_time: "10:00" });
+    assert.equal(r.status, 400, JSON.stringify(r.data));
+    assert.equal(r.data.error, "Please enter a valid date.");
+    const edit = await req(tokens.owner, "PATCH", `/api/event-staff/${encodeURIComponent(fixture.records.shifts[0])}`, { date });
+    assert.equal(edit.status, 400, JSON.stringify(edit.data));
+    assert.equal(edit.data.error, "Please enter a valid date.");
+  }
+  for (const role of ["admin", "staff"]) {
+    for (const q of ["", "?week=2026-02-30", "?week=2026-12-28", "?from=bad"]) {
+      const r = await req(tokens[role], "GET", `/api/oversight${q}`);
+      assert.equal(r.status, 403, `${role} /api/oversight${q}: ${r.status}`);
+      assert.equal(r.data.kpis, undefined);
+    }
+  }
+  assert.equal((await req(tokens.owner, "GET", "/api/oversight?week=2026-02-30")).status, 400);
+  assert.equal((await req(null, "GET", "/api/oversight")).status, 401);
+});
+
 await test("D7: operational download for offline use contains no money, even for the Owner", async () => {
   const r = await req(tokens.owner, "GET", `${path}?operational=1`);
   assert.equal(r.status, 200);

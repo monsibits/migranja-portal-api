@@ -487,6 +487,12 @@ async function handle(request, env, url, requestId) {
   const user = await requireUser(request, env);
   if (user instanceof Response) return user;
 
+  if (url.pathname === "/api/oversight" && env.PREVIEW_MODE === "1" && user.role !== "owner") {
+    const denied = json({ error: "Only the Owner can open the oversight dashboard." }, 403, request);
+    denied.headers.set("Cache-Control", "no-store");
+    return denied;
+  }
+
   const badDate = invalidDateParam(url);
   if (badDate) return json({ error: `Please enter a valid ${badDate}.` }, 400, request);
 
@@ -864,11 +870,12 @@ function invalidDateParam(url) {
 function vDate(value, { label = "the date", required = true } = {}) {
   const text = String(value ?? "").trim();
   if (!text) return required ? { error: `Please enter ${label}.` } : { value: "" };
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return { error: `Please enter a valid ${label}.` };
+  const invalidLabel = label.replace(/^the /, "");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return { error: `Please enter a valid ${invalidLabel}.` };
   const [y, m, d] = text.split("-").map(Number);
   const dt = new Date(Date.UTC(y, m - 1, d));
   if (dt.getUTCFullYear() !== y || dt.getUTCMonth() + 1 !== m || dt.getUTCDate() !== d) {
-    return { error: `Please enter a valid ${label}.` };
+    return { error: `Please enter a valid ${invalidLabel}.` };
   }
   return { value: text };
 }
