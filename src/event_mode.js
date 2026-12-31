@@ -532,7 +532,7 @@ async function eventModeHome(env, request) {
   return json({ today, tomorrow, events, storage_backend: photoStorageBackend(env) }, 200, request);
 }
 
-async function eventModeOfflineBundle(env, request) {
+async function eventModeOfflineBundle(env, request, user) {
   const today = todayISO();
   const tomorrow = addDaysISO(today, 1);
   const rawEvents = (await env.DB.prepare(
@@ -550,7 +550,9 @@ async function eventModeOfflineBundle(env, request) {
     tomorrow,
     events: bundles,
     templates,
-    storage_backend: photoStorageBackend(env)
+    storage_backend: photoStorageBackend(env),
+    // Staff assignments for the signed-in person, so "My schedule" opens offline.
+    ...(env.PREVIEW_MODE === "1" && user ? { staff_schedule: { ...(await p4sScheduleFor(env, user.id)), downloaded_at: isoNow() } } : {})
   }, 200, request);
 }
 
@@ -1089,7 +1091,7 @@ export async function handleEventMode(request, env, user, url) {
     return eventModeHome(env, request);
   }
   if (path === "/api/event-mode/offline-bundle" && method === "GET") {
-    return eventModeOfflineBundle(env, request);
+    return eventModeOfflineBundle(env, request, user);
   }
   if (path === "/api/event-mode/templates" && method === "GET") {
     const templates = await listEventModeTemplates(env);

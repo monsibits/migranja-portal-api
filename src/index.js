@@ -7,6 +7,7 @@ import { handleEventMode } from "./event_mode.js";
 import { handlePhase2 } from "./phase2.js";
 import { handlePhase3, handleClientPortal, handleClientSlice2 } from "./phase3.js";
 import { handlePhase4 } from "./phase4.js";
+import { handlePhase4Schedule } from "./phase4-schedule.js";
 
 const ALLOWED_ORIGINS = [
   "https://www.migranjaevents.com",
@@ -645,6 +646,9 @@ async function handle(request, env, url, requestId) {
 
   const p4Response = await handlePhase4(request, env, user, url);
   if (p4Response) return p4Response;
+
+  const p4sResponse = await handlePhase4Schedule(request, env, user, url);
+  if (p4sResponse) return p4sResponse;
 
   const p3Response = await handlePhase3(request, env, user, url);
   if (p3Response) return p3Response;
@@ -1823,6 +1827,8 @@ async function createShift(request, env, user) {
   if (staffError) return json({ error: staffError }, 400, request);
   const eventError = await assertExistingEvent(env, eventId.value || null);
   if (eventError) return json({ error: eventError }, 400, request);
+  const overlap = await shiftOverlapError(env, staffId.value, date.value, start.value, end.value);
+  if (overlap) return json({ error: overlap }, 409, request);
   const id = randomId();
   await env.DB.batch([
     env.DB.prepare(
@@ -1876,6 +1882,8 @@ async function patchShift(id, request, env, user) {
   }
   const keys = Object.keys(fields);
   if (!keys.length) return json({ shift: existing }, 200, request);
+  const overlap = await shiftOverlapError(env, fields.staff_id || existing.staff_id, fields.date || existing.date, fields.start || existing.start, fields.end || existing.end, id);
+  if (overlap) return json({ error: overlap }, 409, request);
   await env.DB.batch([
     env.DB.prepare(`UPDATE shifts SET ${keys.map((k) => `${k} = ?`).join(", ")} WHERE id = ?`).bind(...keys.map((k) => fields[k]), id),
     auditStmt(env, user, "update", "shifts", id, JSON.stringify(fields), request, existing.is_sample)
