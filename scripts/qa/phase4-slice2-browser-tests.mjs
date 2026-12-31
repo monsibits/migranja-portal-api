@@ -212,7 +212,7 @@ try {
       await layout(page, "[data-post-event-report]", "report-offline");
 
       const keys = await page.evaluate(() => caches.keys());
-      assert.deepEqual(keys, ["mg-portal-shell-v2-p23"]);
+      assert.deepEqual(keys, ["mg-portal-shell-v2-p24"]);
       const cachedApi = await page.evaluate(async () => {
         const urls = [];
         for (const k of await caches.keys()) for (const r of await (await caches.open(k)).keys()) if (new URL(r.url).pathname.startsWith("/api/")) urls.push(r.url);
