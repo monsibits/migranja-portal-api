@@ -470,7 +470,7 @@ await test("F6", "Portal security headers and final service worker cache URLs", 
     assert.ok((r.headers.get("permissions-policy") || "").includes("camera=(self)"));
   }
   const sw = await (await fetch(SITE + "/portal/sw.js")).text();
-  assert.ok(sw.includes("mg-portal-shell-v2-p16"));
+  assert.ok(sw.includes("mg-portal-shell-v2-p17"));
   assert.ok(!sw.includes('"/portal/offline.html"'));
   const list = JSON.parse(sw.match(/const SHELL_URLS = (\[[\s\S]*?\]);/)[1]);
   for (const path of list) {

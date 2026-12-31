@@ -112,7 +112,7 @@ await test("B27 & B31 iPad 768x1024 & 1024x768 usability, touch targets >=44px, 
   }
 });
 
-await test("B26 XSS rendered as text, zero CSP violations, SW mg-portal-shell-v2-p16 caches no API responses", async () => {
+await test("B26 XSS rendered as text, zero CSP violations, SW mg-portal-shell-v2-p17 caches no API responses", async () => {
   const xssTriggered = await page.evaluate(() => Boolean(window.__xss));
   assert(!xssTriggered, "XSS executed!");
   const itemText = await page.textContent("[data-pos-items]");
@@ -131,7 +131,7 @@ await test("B26 XSS rendered as text, zero CSP violations, SW mg-portal-shell-v2
     }
     return { keys, apiCached };
   });
-  assert(swCheck.keys.includes("mg-portal-shell-v2-p16"), `expected mg-portal-shell-v2-p16, got ${JSON.stringify(swCheck.keys)}`);
+  assert(swCheck.keys.includes("mg-portal-shell-v2-p17"), `expected mg-portal-shell-v2-p17, got ${JSON.stringify(swCheck.keys)}`);
   assert(!swCheck.apiCached, "API response found in SW cache!");
 });
 
