@@ -541,7 +541,7 @@ async function dashboard(env, request, user) {
     const upcoming = ev.filter((row) => row.date >= today && row.status !== "Cancelled");
     const monthHeld = new Set(held.filter((row) => row.date >= from && row.date <= to).map((row) => row.date));
     const unpaid = balances.filter((row) => matchMode(row, mode) && (row.balance || 0) > 0);
-    const low = stock.filter((row) => matchMode(row, mode) && Number(row.qty_on_hand || 0) <= Number(row.reorder_level || 0));
+    const low = stock.filter((row) => matchMode(row, mode) && Number(row.reorder_level || 0) > 0 && Number(row.qty_on_hand || 0) <= Number(row.reorder_level || 0));
     const openTasks = tasks.filter((row) => matchMode(row, mode) && row.status === "open");
     const pendingReq = requests.filter((row) => matchMode(row, mode) && row.status === "pending");
     const openJobs = jobs.filter((row) => matchMode(row, mode) && (row.status === "pending" || row.status === "in_progress" || row.status === "failed"));
@@ -609,7 +609,7 @@ async function dashboard(env, request, user) {
     chart: isOwner(user) ? chart : months.map((key) => ({ month: key, label: monthLabel(key) })),
     ...(isOwner(user) ? { openIncidents } : {}),
     upcoming: demoMode ? upcoming : upcoming.filter((row) => !row.is_sample),
-    lowStock: stock.filter((row) => (demoMode || !row.is_sample) && Number(row.qty_on_hand || 0) <= Number(row.reorder_level || 0)).slice(0, 8).map((row) => presentItem(row, user))
+    lowStock: stock.filter((row) => (demoMode || !row.is_sample) && Number(row.reorder_level || 0) > 0 && Number(row.qty_on_hand || 0) <= Number(row.reorder_level || 0)).slice(0, 8).map((row) => presentItem(row, user))
   }, 200, request);
 }
 
@@ -1398,10 +1398,20 @@ async function getEventSheet(env, request, user, id) {
   const allocations = await listBy(env, request, `SELECT a.*, i.name AS item_name, i.unit FROM event_item_allocations a LEFT JOIN inventory_items i ON i.id = a.item_id WHERE a.event_id = ?`, [id]);
   const jobs = await listBy(env, request, `SELECT c.*, u.name AS assigned_name, ar.name AS area_name FROM checklists c LEFT JOIN users u ON u.id = c.assigned_to LEFT JOIN areas ar ON ar.id = c.area_id WHERE c.event_id = ?`, [id]);
   let balance = null;
+  let paymentSchedule;
   if (isOwner(user)) {
     balance = await env.DB.prepare("SELECT * FROM v_event_balance WHERE event_id = ?").bind(id).first();
+    // Installments for this event, or for contracts linked to it, so oversight links can point at one installment.
+    paymentSchedule = await listBy(env, request, `SELECT s.id, s.kind, s.due_date, COALESCE(s.amount_cents, s.amount * 100) AS amount_cents,
+        COALESCE(x.paid_cents, 0) AS paid_cents, ct.number AS contract_number, ct.status AS contract_status
+      FROM payment_schedule s
+      LEFT JOIN phase2_schedule x ON x.id = s.id
+      LEFT JOIN contracts ct ON ct.id = s.contract_id
+      WHERE s.event_id = ? OR ct.event_id = ?
+      ORDER BY s.due_date, s.created_at`, [id, id]);
+    paymentSchedule = paymentSchedule.map((r) => ({ ...r, remaining_cents: Math.max(0, Number(r.amount_cents || 0) - Number(r.paid_cents || 0)) }));
   }
-  return json({ event, details: details || { event_id: id }, shifts, allocations, jobs, balance }, 200, request);
+  return json({ event, details: details || { event_id: id }, shifts, allocations, jobs, balance, ...(paymentSchedule ? { payment_schedule: paymentSchedule } : {}) }, 200, request);
 }
 
 async function saveEventSheet(env, request, user, id) {
@@ -1859,7 +1869,7 @@ async function listInventoryItems(env, request, user) {
 async function listStock(env, request, user) {
   const rows = await listBy(env, request, "SELECT * FROM v_stock_on_hand ORDER BY category, name");
   const visible = isOwner(user) ? rows : rows.map((row) => presentItem(row, user));
-  const low = visible.filter((row) => Number(row.qty_on_hand || 0) <= Number(row.reorder_level || 0));
+  const low = visible.filter((row) => Number(row.reorder_level || 0) > 0 && Number(row.qty_on_hand || 0) <= Number(row.reorder_level || 0));
   const locations = await listBy(env, request, "SELECT * FROM stock_locations ORDER BY name");
   return json({ stock: visible, low, locations }, 200, request);
 }

@@ -6,6 +6,12 @@ import { getDemoMode, json, todayISO } from "./index.js";
 
 const P4_BUILD_COMMIT = "development";
 
+function p4ValidDay(day) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return false;
+  const d = new Date(`${day}T00:00:00Z`);
+  return Number.isFinite(d.getTime()) && d.toISOString().slice(0, 10) === day;
+}
+
 function p4AddDays(day, n) {
   const d = new Date(`${day}T00:00:00Z`);
   d.setUTCDate(d.getUTCDate() + n);
@@ -31,7 +37,7 @@ async function oversight(request, env, user, url) {
   if (!user || user.role !== "owner") return json({ error: "Only the Owner can open the oversight dashboard." }, 403, request);
   const today = todayISO();
   const asked = url.searchParams.get("week") || today;
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(asked) || Number.isNaN(Date.parse(`${asked}T00:00:00Z`))) {
+  if (!p4ValidDay(asked)) {
     return json({ error: "Choose a valid week." }, 400, request);
   }
   const { start, end } = weekOf(asked);
@@ -47,12 +53,13 @@ async function oversight(request, env, user, url) {
   const [pos] = await p4Rows(env, `SELECT COALESCE(SUM(total_cents), 0) AS c, COUNT(*) AS n FROM pos_sales WHERE ${sample()} AND voided_at IS NULL AND ${inWeek("business_date")}`);
 
   const installments = await p4Rows(env, `SELECT s.id, s.event_id, s.contract_id, s.kind, s.due_date,
+      COALESCE(s.event_id, ct.event_id) AS event_id,
       MAX(0, COALESCE(s.amount_cents, s.amount * 100) - COALESCE(x.paid_cents, 0)) AS remaining_cents,
       COALESCE(ct.client_name, e.client, e.title, '') AS client_name, ct.number AS contract_number
     FROM payment_schedule s
     LEFT JOIN phase2_schedule x ON x.id = s.id
     LEFT JOIN contracts ct ON ct.id = s.contract_id
-    LEFT JOIN events e ON e.id = s.event_id
+    LEFT JOIN events e ON e.id = COALESCE(s.event_id, ct.event_id)
     WHERE ${sample("s")} AND (ct.id IS NULL OR ct.status != 'cancelled') AND (e.id IS NULL OR e.status != 'Cancelled')
     ORDER BY s.due_date, s.created_at`);
   const unpaid = installments.filter((r) => Number(r.remaining_cents) > 0);
@@ -110,7 +117,7 @@ async function oversight(request, env, user, url) {
     { id: "walkarounds", label: "Walkaround completion", value: walk.length ? Math.round((walk.filter(done).length / walk.length) * 1000) / 10 : null, unit: "percent", completed: walk.filter(done).length, total: walk.length, definition: "Completed or inspected walkaround checklists for events in the selected week." },
     { id: "turnovers", label: "Turnover sign-offs", value: turnover.filter((c) => c.signed_off_at).length, unit: "count", total: turnover.length, definition: "Turnover checklists signed off for events in the selected week." },
     { id: "pos_sales", label: "POS sales", value: p4Pesos(pos.c), unit: "money", count: Number(pos.n || 0), definition: "POS sales dated in the week, excluding voided sales." },
-    { id: "low_stock", label: "Low stock", value: low.length, unit: "count", definition: "Inventory items at or below their reorder level, as of now." },
+    { id: "low_stock", label: "Low stock", value: low.length, unit: "count", definition: "Inventory items at or below their reorder level, as of now. Items with a reorder level of 0 are not tracked." },
     { id: "attendance", label: "Staff attendance", value: Number(att.n || 0), unit: "count", staff: Number(att.staff || 0), definition: "Attendance clock-in records dated in the week." }
   ];
 
@@ -119,8 +126,9 @@ async function oversight(request, env, user, url) {
     overdue_payments: overdue.map((r) => ({
       id: r.id, label: `${r.client_name || "Client"}${r.contract_number ? ` · ${r.contract_number}` : ""} · ${r.kind}`, due_date: r.due_date,
       amount: p4Pesos(r.remaining_cents),
+      event_id: r.event_id,
       href: r.event_id ? `#/events?sheet=${encodeURIComponent(r.event_id)}&payment=${encodeURIComponent(r.id)}`
-        : r.contract_id ? contractLink(r.contract_id) : `#/sales?tab=payments&payment=${encodeURIComponent(r.id)}`
+        : r.contract_id ? `${contractLink(r.contract_id)}&payment=${encodeURIComponent(r.id)}` : `#/sales?tab=payments&payment=${encodeURIComponent(r.id)}`
     })),
     open_incidents: openIncidents.map((r) => ({
       id: r.id, label: `${r.event_title || "Event"} · ${r.type}${r.detail ? ` · ${String(r.detail).slice(0, 80)}` : ""}`, event_date: r.event_date,

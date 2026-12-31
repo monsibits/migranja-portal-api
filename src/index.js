@@ -639,6 +639,9 @@ async function handle(request, env, url, requestId) {
     return listAudit(env, request);
   }
 
+  const badDate = invalidDateParam(url);
+  if (badDate) return json({ error: `Please enter a valid ${badDate}.` }, 400, request);
+
   const p4Response = await handlePhase4(request, env, user, url);
   if (p4Response) return p4Response;
 
@@ -834,6 +837,19 @@ function vInt(value, { label, min = 0, max = 100000000, required = true, allowNu
     return { error: `${label[0].toUpperCase()}${label.slice(1)} must be a whole number from ${min} to ${max}.` };
   }
   return { value: n };
+}
+
+// Date query parameters must be real calendar dates, so 2026-02-30 is rejected instead of moving to another day.
+const DATE_QUERY_PARAMS = { week: "week", from: "start date", to: "end date", date: "date" };
+function invalidDateParam(url) {
+  if (!url.pathname.startsWith("/api/")) return null;
+  for (const [name, label] of Object.entries(DATE_QUERY_PARAMS)) {
+    for (const value of url.searchParams.getAll(name)) {
+      if (value === "") continue;
+      if (vDate(value, { required: false }).error) return label;
+    }
+  }
+  return null;
 }
 
 function vDate(value, { label = "the date", required = true } = {}) {
@@ -1599,12 +1615,18 @@ async function createEvent(request, env, user) {
     if (taken) return json({ error: "That date and venue are already held by another event." }, 409, request);
   }
   const id = randomId();
+  // New events follow the same sample rule as other records: sample users and preview test runs create sample events.
+  const testRun = body.test_run;
+  if (testRun !== undefined && testRun !== null && testRun !== "" && (env.PREVIEW_MODE !== "1" || typeof testRun !== "string" || !/^p2qa-\d{13}-[a-f0-9]{4}$/.test(testRun))) {
+    return json({ error: "Invalid test marker." }, 400, request);
+  }
+  const eventSample = sampleFromActor(user) || (testRun ? 1 : 0);
   await env.DB.batch([
     env.DB.prepare(
       `INSERT INTO events (id, date, client, title, type, package, pax, venue, status, fee, deposit, created_at, created_by, is_sample)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`
-    ).bind(id, ev.date, ev.client, ev.title, ev.type, ev.package || "", ev.pax, ev.venue, ev.status, ev.fee ?? null, ev.deposit ?? null, isoNow(), user.id),
-    auditStmt(env, user, "create", "events", id, `${ev.date} ${ev.client}`, request)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(id, ev.date, ev.client, ev.title, ev.type, ev.package || "", ev.pax, ev.venue, ev.status, ev.fee ?? null, ev.deposit ?? null, isoNow(), user.id, eventSample),
+    auditStmt(env, user, "create", "events", id, `${ev.date} ${ev.client}`, request, eventSample)
   ]);
   const event = await env.DB.prepare(`${eventsFromSql(user.role)} WHERE e.id = ?`).bind(id).first();
   return json({ event }, 201, request);
