@@ -224,9 +224,10 @@ try {
     const res = await response;
     assert(res.status() === 201, `sign ${res.status()} ${await res.text()}`);
     await page.waitForSelector(".client-signed-card");
-    assert.equal(await page.locator(".client-signed-card").count(), 1, "expected one signed contract card");
-    assert.match(await page.textContent(".client-signed-card h2"), /^Signed contract/);
-    assert.equal(await page.locator(".client-signed-card .client-technical[open]").count(), 0, "technical details should start collapsed");
+    assert(await page.locator(".client-signed-card").count() === 1, "expected one signed contract card");
+    assert(/^Signed contract/.test(await page.textContent(".client-signed-card h2")), "signed contract heading");
+    assert(await page.locator(".client-signed-card .client-technical").count() === 1, "technical details missing");
+    assert(await page.locator(".client-signed-card .client-technical[open]").count() === 0, "technical details should start collapsed");
     await page.getByRole("button", { name: "View and print signed copy" }).click();
     await page.waitForSelector(".signed-copy");
     const copy = await page.textContent(".signed-copy");

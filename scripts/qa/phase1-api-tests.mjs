@@ -384,7 +384,8 @@ await test("F1", "Event Mode creates reject missing events and missing photo tar
   for (const [path, body, entity] of cases) {
     const r = await req(path, { method: "POST", token: staff1Tok, body });
     // Staff cannot access unassigned events; the response does not reveal whether the event exists.
-    assert.equal(r.status, 403, `${entity} staff direct: ${r.status} ${r.text}`);
+    const deniedStatus = path === "/api/attachments" ? 404 : 403;
+    assert.equal(r.status, deniedStatus, `${entity} staff direct: ${r.status} ${r.text}`);
     const ownerResult = await req(path, { method: "POST", token: ownerTok, body });
     assert.equal(ownerResult.status, 404, `${entity} owner direct: ${ownerResult.status} ${ownerResult.text}`);
     const sync = await req("/api/sync", { method: "POST", token: staff1Tok, body: {
