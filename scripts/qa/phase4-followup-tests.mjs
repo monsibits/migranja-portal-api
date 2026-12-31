@@ -125,6 +125,16 @@ async function ownerPage() {
 async function highlighted(page, id) {
   const sel = `[data-installment="${id}"]`;
   await page.waitForSelector(`${sel}.is-highlighted`, { timeout: 15000 });
+  // The scroll into view is animated, so wait until the row has settled inside the viewport.
+  await page.waitForFunction((q) => {
+    const row = document.querySelector(q);
+    if (!row) return false;
+    const box = row.getBoundingClientRect();
+    const key = `${Math.round(box.top)}`;
+    const same = window.__lastTop === key;
+    window.__lastTop = key;
+    return same && box.bottom > 0 && box.top < window.innerHeight;
+  }, sel, { timeout: 8000, polling: 250 }).catch(() => {});
   return page.$eval(sel, (row) => {
     const box = row.getBoundingClientRect();
     return { current: row.getAttribute("aria-current"), visible: box.bottom > 0 && box.top < window.innerHeight, highlighted: [...row.parentElement.querySelectorAll(".is-highlighted")].length };
