@@ -1,0 +1,584 @@
+{
+  "at": "2026-12-31T04:30:52.026Z",
+  "schema": [
+    {
+      "type": "table",
+      "name": "users",
+      "tbl_name": "users",
+      "sql": "CREATE TABLE users (\n  id TEXT PRIMARY KEY,\n  email TEXT NOT NULL UNIQUE,\n  name TEXT NOT NULL,\n  role TEXT NOT NULL CHECK (role IN ('owner', 'admin', 'staff')),\n  title TEXT,\n  password_hash TEXT,\n  password_salt TEXT,\n  password_set_at TEXT,\n  must_change_password INTEGER NOT NULL DEFAULT 0,\n  created_at TEXT NOT NULL\n, is_sample INTEGER NOT NULL DEFAULT 0, is_active INTEGER NOT NULL DEFAULT 1, password_algo TEXT)"
+    },
+    {
+      "type": "table",
+      "name": "sessions",
+      "tbl_name": "sessions",
+      "sql": "CREATE TABLE sessions (\n  id TEXT PRIMARY KEY,\n  user_id TEXT NOT NULL,\n  created_at TEXT NOT NULL,\n  expires_at TEXT NOT NULL, token_hash TEXT, last_seen_at TEXT,\n  FOREIGN KEY (user_id) REFERENCES users(id)\n)"
+    },
+    {
+      "type": "table",
+      "name": "setup_tokens",
+      "tbl_name": "setup_tokens",
+      "sql": "CREATE TABLE setup_tokens (\n  id TEXT PRIMARY KEY,\n  purpose TEXT NOT NULL,\n  token_hash TEXT NOT NULL,\n  expires_at TEXT NOT NULL,\n  used_at TEXT,\n  created_at TEXT NOT NULL\n)"
+    },
+    {
+      "type": "table",
+      "name": "events",
+      "tbl_name": "events",
+      "sql": "CREATE TABLE events (\n  id TEXT PRIMARY KEY,\n  date TEXT NOT NULL,\n  client TEXT,\n  title TEXT,\n  type TEXT,\n  package TEXT,\n  pax INTEGER,\n  venue TEXT,\n  status TEXT NOT NULL,\n  fee INTEGER,\n  deposit INTEGER,\n  from_request TEXT,\n  created_at TEXT NOT NULL,\n  created_by TEXT\n, is_sample INTEGER NOT NULL DEFAULT 0, client_id TEXT, package_id TEXT, quote_id TEXT, coordinator_id TEXT, contract_total INTEGER, updated_at TEXT)"
+    },
+    {
+      "type": "table",
+      "name": "requests",
+      "tbl_name": "requests",
+      "sql": "CREATE TABLE requests (\n  id TEXT PRIMARY KEY,\n  date TEXT NOT NULL,\n  name TEXT NOT NULL,\n  contact TEXT NOT NULL,\n  type TEXT,\n  pax INTEGER,\n  venue TEXT,\n  notes TEXT,\n  status TEXT NOT NULL,\n  created_at TEXT NOT NULL,\n  decided_at TEXT,\n  decided_by TEXT\n, is_sample INTEGER NOT NULL DEFAULT 0, decline_reason TEXT, package TEXT)"
+    },
+    {
+      "type": "table",
+      "name": "shifts",
+      "tbl_name": "shifts",
+      "sql": "CREATE TABLE shifts (\n  id TEXT PRIMARY KEY,\n  date TEXT NOT NULL,\n  staff_id TEXT NOT NULL,\n  start TEXT NOT NULL,\n  end TEXT NOT NULL,\n  role TEXT,\n  event_id TEXT,\n  created_at TEXT NOT NULL, is_sample INTEGER NOT NULL DEFAULT 0,\n  FOREIGN KEY (staff_id) REFERENCES users(id)\n)"
+    },
+    {
+      "type": "table",
+      "name": "tasks",
+      "tbl_name": "tasks",
+      "sql": "CREATE TABLE tasks (\n  id TEXT PRIMARY KEY,\n  event_id TEXT,\n  staff_id TEXT NOT NULL,\n  title TEXT NOT NULL,\n  due TEXT,\n  status TEXT NOT NULL,\n  created_at TEXT NOT NULL, is_sample INTEGER NOT NULL DEFAULT 0,\n  FOREIGN KEY (staff_id) REFERENCES users(id)\n)"
+    },
+    {
+      "type": "table",
+      "name": "announcements",
+      "tbl_name": "announcements",
+      "sql": "CREATE TABLE announcements (\n  id TEXT PRIMARY KEY,\n  date TEXT NOT NULL,\n  title TEXT NOT NULL,\n  body TEXT NOT NULL,\n  created_at TEXT NOT NULL,\n  created_by TEXT\n, is_sample INTEGER NOT NULL DEFAULT 0)"
+    },
+    {
+      "type": "table",
+      "name": "attendance",
+      "tbl_name": "attendance",
+      "sql": "CREATE TABLE attendance (\n  id TEXT PRIMARY KEY,\n  staff_id TEXT NOT NULL,\n  date TEXT NOT NULL,\n  time_in TEXT,\n  time_out TEXT, is_sample INTEGER NOT NULL DEFAULT 0, shift_id TEXT, late_minutes INTEGER, ot_minutes INTEGER, corrected_at TEXT, corrected_by TEXT,\n  FOREIGN KEY (staff_id) REFERENCES users(id)\n)"
+    },
+    {
+      "type": "table",
+      "name": "rate_limits",
+      "tbl_name": "rate_limits",
+      "sql": "CREATE TABLE rate_limits (\n  key TEXT PRIMARY KEY,\n  count INTEGER NOT NULL,\n  window_start TEXT NOT NULL\n)"
+    },
+    {
+      "type": "table",
+      "name": "packages",
+      "tbl_name": "packages",
+      "sql": "CREATE TABLE packages (\n  id TEXT PRIMARY KEY,\n  name TEXT NOT NULL,\n  venue TEXT,\n  description TEXT,\n  base_fee INTEGER NOT NULL DEFAULT 0,\n  inclusions TEXT,\n  is_active INTEGER NOT NULL DEFAULT 1,\n  is_sample INTEGER NOT NULL DEFAULT 0,\n  created_at TEXT NOT NULL\n, included_pax INTEGER, extra_pax_price INTEGER, hours INTEGER, updated_at TEXT, created_by TEXT, base_fee_cents INTEGER, extra_pax_price_cents INTEGER)"
+    },
+    {
+      "type": "table",
+      "name": "leads",
+      "tbl_name": "leads",
+      "sql": "CREATE TABLE leads (\n  id TEXT PRIMARY KEY,\n  name TEXT NOT NULL,\n  contact TEXT,\n  source TEXT,\n  status TEXT NOT NULL,\n  notes TEXT,\n  request_id TEXT,\n  created_at TEXT NOT NULL,\n  updated_at TEXT,\n  created_by TEXT,\n  is_sample INTEGER NOT NULL DEFAULT 0\n, client_id TEXT, assigned_to TEXT, event_date TEXT, venue TEXT, pax INTEGER, type TEXT)"
+    },
+    {
+      "type": "table",
+      "name": "quotes",
+      "tbl_name": "quotes",
+      "sql": "CREATE TABLE quotes (\n  id TEXT PRIMARY KEY,\n  number TEXT NOT NULL,\n  lead_id TEXT,\n  request_id TEXT,\n  event_id TEXT,\n  client_name TEXT NOT NULL,\n  contact TEXT,\n  event_date TEXT,\n  venue TEXT,\n  package_id TEXT,\n  items TEXT NOT NULL,\n  subtotal INTEGER NOT NULL DEFAULT 0,\n  discount INTEGER NOT NULL DEFAULT 0,\n  total INTEGER NOT NULL DEFAULT 0,\n  status TEXT NOT NULL,\n  valid_until TEXT,\n  notes TEXT,\n  created_at TEXT NOT NULL,\n  created_by TEXT,\n  is_sample INTEGER NOT NULL DEFAULT 0\n, client_id TEXT, updated_at TEXT, subtotal_cents INTEGER, discount_cents INTEGER, total_cents INTEGER)"
+    },
+    {
+      "type": "table",
+      "name": "contracts",
+      "tbl_name": "contracts",
+      "sql": "CREATE TABLE contracts (\n  id TEXT PRIMARY KEY,\n  number TEXT NOT NULL,\n  quote_id TEXT,\n  event_id TEXT,\n  client_name TEXT NOT NULL,\n  event_date TEXT,\n  venue TEXT,\n  total INTEGER NOT NULL DEFAULT 0,\n  deposit_due INTEGER NOT NULL DEFAULT 0,\n  terms TEXT,\n  status TEXT NOT NULL,\n  signed_at TEXT,\n  created_at TEXT NOT NULL,\n  created_by TEXT,\n  is_sample INTEGER NOT NULL DEFAULT 0\n, client_id TEXT, updated_at TEXT, total_cents INTEGER, deposit_due_cents INTEGER)"
+    },
+    {
+      "type": "table",
+      "name": "payments",
+      "tbl_name": "payments",
+      "sql": "CREATE TABLE payments (\n  id TEXT PRIMARY KEY,\n  receipt_no TEXT NOT NULL,\n  event_id TEXT,\n  quote_id TEXT,\n  contract_id TEXT,\n  client_name TEXT,\n  kind TEXT NOT NULL,\n  amount INTEGER NOT NULL,\n  method TEXT,\n  received_at TEXT NOT NULL,\n  notes TEXT,\n  created_at TEXT NOT NULL,\n  created_by TEXT,\n  is_sample INTEGER NOT NULL DEFAULT 0\n, voided_at TEXT, voided_by TEXT, or_number TEXT, amount_cents INTEGER)"
+    },
+    {
+      "type": "table",
+      "name": "event_details",
+      "tbl_name": "event_details",
+      "sql": "CREATE TABLE event_details (\n  event_id TEXT PRIMARY KEY,\n  headcount INTEGER,\n  menu TEXT,\n  setup TEXT,\n  timeline TEXT,\n  notes TEXT,\n  updated_at TEXT\n, coordinator_id TEXT, is_sample INTEGER NOT NULL DEFAULT 0, created_at TEXT, created_by TEXT)"
+    },
+    {
+      "type": "table",
+      "name": "areas",
+      "tbl_name": "areas",
+      "sql": "CREATE TABLE areas (\n  id TEXT PRIMARY KEY,\n  name TEXT NOT NULL,\n  kind TEXT,\n  notes TEXT,\n  is_sample INTEGER NOT NULL DEFAULT 0\n, venue_id TEXT)"
+    },
+    {
+      "type": "table",
+      "name": "checklists",
+      "tbl_name": "checklists",
+      "sql": "CREATE TABLE checklists (\n  id TEXT PRIMARY KEY,\n  event_id TEXT,\n  area_id TEXT,\n  kind TEXT NOT NULL,\n  title TEXT NOT NULL,\n  assigned_to TEXT,\n  due TEXT,\n  status TEXT NOT NULL,\n  notes TEXT,\n  created_at TEXT NOT NULL,\n  created_by TEXT,\n  is_sample INTEGER NOT NULL DEFAULT 0\n)"
+    },
+    {
+      "type": "table",
+      "name": "checklist_items",
+      "tbl_name": "checklist_items",
+      "sql": "CREATE TABLE checklist_items (\n  id TEXT PRIMARY KEY,\n  checklist_id TEXT NOT NULL,\n  label TEXT NOT NULL,\n  done INTEGER NOT NULL DEFAULT 0,\n  notes TEXT,\n  sort_order INTEGER NOT NULL DEFAULT 0,\n  is_sample INTEGER NOT NULL DEFAULT 0\n)"
+    },
+    {
+      "type": "table",
+      "name": "issues",
+      "tbl_name": "issues",
+      "sql": "CREATE TABLE issues (\n  id TEXT PRIMARY KEY,\n  area_id TEXT,\n  event_id TEXT,\n  title TEXT NOT NULL,\n  detail TEXT,\n  status TEXT NOT NULL,\n  priority TEXT,\n  reported_by TEXT,\n  created_at TEXT NOT NULL,\n  resolved_at TEXT,\n  is_sample INTEGER NOT NULL DEFAULT 0\n, assigned_to TEXT, updated_at TEXT)"
+    },
+    {
+      "type": "table",
+      "name": "inventory_items",
+      "tbl_name": "inventory_items",
+      "sql": "CREATE TABLE inventory_items (\n  id TEXT PRIMARY KEY,\n  name TEXT NOT NULL,\n  category TEXT NOT NULL,\n  unit TEXT NOT NULL DEFAULT 'pc',\n  qty_on_hand INTEGER NOT NULL DEFAULT 0,\n  reorder_level INTEGER NOT NULL DEFAULT 0,\n  notes TEXT,\n  is_sample INTEGER NOT NULL DEFAULT 0,\n  created_at TEXT NOT NULL\n, sku TEXT, consumable INTEGER NOT NULL DEFAULT 0, unit_cost INTEGER, location_id TEXT, updated_at TEXT)"
+    },
+    {
+      "type": "table",
+      "name": "inventory_moves",
+      "tbl_name": "inventory_moves",
+      "sql": "CREATE TABLE inventory_moves (\n  id TEXT PRIMARY KEY,\n  item_id TEXT NOT NULL,\n  kind TEXT NOT NULL,\n  qty INTEGER NOT NULL,\n  event_id TEXT,\n  notes TEXT,\n  created_at TEXT NOT NULL,\n  created_by TEXT,\n  is_sample INTEGER NOT NULL DEFAULT 0\n, location_id TEXT, signed_qty INTEGER)"
+    },
+    {
+      "type": "table",
+      "name": "expenses",
+      "tbl_name": "expenses",
+      "sql": "CREATE TABLE expenses (\n  id TEXT PRIMARY KEY,\n  date TEXT NOT NULL,\n  category TEXT NOT NULL,\n  payee TEXT,\n  amount INTEGER NOT NULL,\n  method TEXT,\n  event_id TEXT,\n  notes TEXT,\n  created_at TEXT NOT NULL,\n  created_by TEXT,\n  is_sample INTEGER NOT NULL DEFAULT 0\n, account_id TEXT, vat INTEGER NOT NULL DEFAULT 0, receipt_no TEXT, approved_by TEXT, voided_at TEXT, supplier_id TEXT, amount_cents INTEGER, vat_cents INTEGER)"
+    },
+    {
+      "type": "table",
+      "name": "petty_cash",
+      "tbl_name": "petty_cash",
+      "sql": "CREATE TABLE petty_cash (\n  id TEXT PRIMARY KEY,\n  date TEXT NOT NULL,\n  kind TEXT NOT NULL,\n  amount INTEGER NOT NULL,\n  reason TEXT,\n  expense_id TEXT,\n  created_at TEXT NOT NULL,\n  created_by TEXT,\n  is_sample INTEGER NOT NULL DEFAULT 0\n, method TEXT, amount_cents INTEGER)"
+    },
+    {
+      "type": "table",
+      "name": "staff_profiles",
+      "tbl_name": "staff_profiles",
+      "sql": "CREATE TABLE staff_profiles (\n  user_id TEXT PRIMARY KEY,\n  daily_rate INTEGER,\n  hourly_rate INTEGER,\n  employment TEXT,\n  start_date TEXT,\n  notes TEXT,\n  is_sample INTEGER NOT NULL DEFAULT 0\n, rate_type TEXT, rate INTEGER, created_at TEXT, daily_rate_cents INTEGER, hourly_rate_cents INTEGER, rate_cents INTEGER)"
+    },
+    {
+      "type": "table",
+      "name": "payroll_entries",
+      "tbl_name": "payroll_entries",
+      "sql": "CREATE TABLE payroll_entries (\n  id TEXT PRIMARY KEY,\n  user_id TEXT NOT NULL,\n  period_start TEXT NOT NULL,\n  period_end TEXT NOT NULL,\n  days_worked REAL,\n  hours_worked REAL,\n  gross INTEGER NOT NULL DEFAULT 0,\n  deductions INTEGER NOT NULL DEFAULT 0,\n  net INTEGER NOT NULL DEFAULT 0,\n  status TEXT NOT NULL,\n  notes TEXT,\n  created_at TEXT NOT NULL,\n  created_by TEXT,\n  is_sample INTEGER NOT NULL DEFAULT 0\n)"
+    },
+    {
+      "type": "table",
+      "name": "audit_log",
+      "tbl_name": "audit_log",
+      "sql": "CREATE TABLE audit_log (\n  id TEXT PRIMARY KEY,\n  at TEXT NOT NULL,\n  user_id TEXT,\n  action TEXT NOT NULL,\n  entity TEXT NOT NULL,\n  entity_id TEXT,\n  detail TEXT,\n  is_sample INTEGER NOT NULL DEFAULT 0\n, role TEXT, ip TEXT, ua TEXT)"
+    },
+    {
+      "type": "table",
+      "name": "export_tokens",
+      "tbl_name": "export_tokens",
+      "sql": "CREATE TABLE export_tokens (\n  id TEXT PRIMARY KEY,\n  token_hash TEXT NOT NULL,\n  label TEXT,\n  created_at TEXT NOT NULL,\n  created_by TEXT\n)"
+    },
+    {
+      "type": "table",
+      "name": "venues",
+      "tbl_name": "venues",
+      "sql": "CREATE TABLE venues (\n  id TEXT PRIMARY KEY,\n  name TEXT NOT NULL,\n  kind TEXT,\n  capacity INTEGER,\n  notes TEXT,\n  is_sample INTEGER NOT NULL DEFAULT 0,\n  created_at TEXT NOT NULL\n)"
+    },
+    {
+      "type": "table",
+      "name": "clients",
+      "tbl_name": "clients",
+      "sql": "CREATE TABLE clients (\n  id TEXT PRIMARY KEY,\n  name TEXT NOT NULL,\n  contact TEXT,\n  email TEXT,\n  company TEXT,\n  notes TEXT,\n  created_at TEXT NOT NULL,\n  updated_at TEXT,\n  created_by TEXT,\n  is_sample INTEGER NOT NULL DEFAULT 0\n)"
+    },
+    {
+      "type": "table",
+      "name": "quote_lines",
+      "tbl_name": "quote_lines",
+      "sql": "CREATE TABLE quote_lines (\n  id TEXT PRIMARY KEY,\n  quote_id TEXT NOT NULL,\n  label TEXT NOT NULL,\n  qty INTEGER NOT NULL DEFAULT 1,\n  unit_price INTEGER NOT NULL DEFAULT 0,\n  amount INTEGER NOT NULL DEFAULT 0,\n  sort_order INTEGER NOT NULL DEFAULT 0,\n  is_sample INTEGER NOT NULL DEFAULT 0\n, unit_price_cents INTEGER, amount_cents INTEGER)"
+    },
+    {
+      "type": "table",
+      "name": "payment_schedule",
+      "tbl_name": "payment_schedule",
+      "sql": "CREATE TABLE payment_schedule (\n  id TEXT PRIMARY KEY,\n  event_id TEXT,\n  contract_id TEXT,\n  kind TEXT NOT NULL,\n  due_date TEXT,\n  amount INTEGER NOT NULL DEFAULT 0,\n  notes TEXT,\n  is_sample INTEGER NOT NULL DEFAULT 0,\n  created_at TEXT NOT NULL\n, amount_cents INTEGER)"
+    },
+    {
+      "type": "table",
+      "name": "hk_templates",
+      "tbl_name": "hk_templates",
+      "sql": "CREATE TABLE hk_templates (\n  id TEXT PRIMARY KEY,\n  name TEXT NOT NULL,\n  kind TEXT NOT NULL,\n  area_id TEXT,\n  is_sample INTEGER NOT NULL DEFAULT 0,\n  created_at TEXT NOT NULL\n)"
+    },
+    {
+      "type": "table",
+      "name": "hk_template_items",
+      "tbl_name": "hk_template_items",
+      "sql": "CREATE TABLE hk_template_items (\n  id TEXT PRIMARY KEY,\n  template_id TEXT NOT NULL,\n  label TEXT NOT NULL,\n  sort_order INTEGER NOT NULL DEFAULT 0,\n  is_sample INTEGER NOT NULL DEFAULT 0\n)"
+    },
+    {
+      "type": "table",
+      "name": "suppliers",
+      "tbl_name": "suppliers",
+      "sql": "CREATE TABLE suppliers (\n  id TEXT PRIMARY KEY,\n  name TEXT NOT NULL,\n  contact TEXT,\n  category TEXT,\n  notes TEXT,\n  is_sample INTEGER NOT NULL DEFAULT 0,\n  created_at TEXT NOT NULL\n)"
+    },
+    {
+      "type": "table",
+      "name": "stock_locations",
+      "tbl_name": "stock_locations",
+      "sql": "CREATE TABLE stock_locations (\n  id TEXT PRIMARY KEY,\n  name TEXT NOT NULL,\n  notes TEXT,\n  is_sample INTEGER NOT NULL DEFAULT 0\n)"
+    },
+    {
+      "type": "table",
+      "name": "event_item_allocations",
+      "tbl_name": "event_item_allocations",
+      "sql": "CREATE TABLE event_item_allocations (\n  id TEXT PRIMARY KEY,\n  event_id TEXT NOT NULL,\n  item_id TEXT NOT NULL,\n  qty INTEGER NOT NULL DEFAULT 0,\n  returned_qty INTEGER NOT NULL DEFAULT 0,\n  damaged_qty INTEGER NOT NULL DEFAULT 0,\n  notes TEXT,\n  is_sample INTEGER NOT NULL DEFAULT 0,\n  created_at TEXT NOT NULL,\n  created_by TEXT\n)"
+    },
+    {
+      "type": "table",
+      "name": "purchase_orders",
+      "tbl_name": "purchase_orders",
+      "sql": "CREATE TABLE purchase_orders (\n  id TEXT PRIMARY KEY,\n  number TEXT NOT NULL,\n  supplier_id TEXT,\n  status TEXT NOT NULL,\n  ordered_at TEXT,\n  expected_at TEXT,\n  total INTEGER NOT NULL DEFAULT 0,\n  notes TEXT,\n  created_at TEXT NOT NULL,\n  created_by TEXT,\n  is_sample INTEGER NOT NULL DEFAULT 0\n, total_cents INTEGER)"
+    },
+    {
+      "type": "table",
+      "name": "po_lines",
+      "tbl_name": "po_lines",
+      "sql": "CREATE TABLE po_lines (\n  id TEXT PRIMARY KEY,\n  po_id TEXT NOT NULL,\n  item_id TEXT,\n  label TEXT NOT NULL,\n  qty INTEGER NOT NULL DEFAULT 1,\n  unit_cost INTEGER NOT NULL DEFAULT 0,\n  amount INTEGER NOT NULL DEFAULT 0,\n  is_sample INTEGER NOT NULL DEFAULT 0\n, unit_cost_cents INTEGER, amount_cents INTEGER)"
+    },
+    {
+      "type": "table",
+      "name": "accounts",
+      "tbl_name": "accounts",
+      "sql": "CREATE TABLE accounts (\n  id TEXT PRIMARY KEY,\n  code TEXT NOT NULL,\n  name TEXT NOT NULL,\n  type TEXT NOT NULL,\n  is_sample INTEGER NOT NULL DEFAULT 0\n)"
+    },
+    {
+      "type": "table",
+      "name": "payroll_periods",
+      "tbl_name": "payroll_periods",
+      "sql": "CREATE TABLE payroll_periods (\n  id TEXT PRIMARY KEY,\n  start_date TEXT NOT NULL,\n  end_date TEXT NOT NULL,\n  status TEXT NOT NULL,\n  notes TEXT,\n  created_at TEXT NOT NULL,\n  created_by TEXT,\n  is_sample INTEGER NOT NULL DEFAULT 0\n)"
+    },
+    {
+      "type": "table",
+      "name": "payroll_lines",
+      "tbl_name": "payroll_lines",
+      "sql": "CREATE TABLE payroll_lines (\n  id TEXT PRIMARY KEY,\n  period_id TEXT NOT NULL,\n  user_id TEXT NOT NULL,\n  days_worked REAL,\n  hours_worked REAL,\n  gross INTEGER NOT NULL DEFAULT 0,\n  sss INTEGER NOT NULL DEFAULT 0,\n  philhealth INTEGER NOT NULL DEFAULT 0,\n  pagibig INTEGER NOT NULL DEFAULT 0,\n  wtax INTEGER NOT NULL DEFAULT 0,\n  advances INTEGER NOT NULL DEFAULT 0,\n  other_deductions INTEGER NOT NULL DEFAULT 0,\n  net INTEGER NOT NULL DEFAULT 0,\n  notes TEXT,\n  is_sample INTEGER NOT NULL DEFAULT 0\n, gross_cents INTEGER, sss_cents INTEGER, philhealth_cents INTEGER, pagibig_cents INTEGER, wtax_cents INTEGER, advances_cents INTEGER, other_deductions_cents INTEGER, net_cents INTEGER, advance_ids TEXT, contributions_estimated INTEGER NOT NULL DEFAULT 1)"
+    },
+    {
+      "type": "table",
+      "name": "cash_advances",
+      "tbl_name": "cash_advances",
+      "sql": "CREATE TABLE cash_advances (\n  id TEXT PRIMARY KEY,\n  user_id TEXT NOT NULL,\n  date TEXT NOT NULL,\n  amount INTEGER NOT NULL,\n  reason TEXT,\n  status TEXT NOT NULL,\n  payroll_line_id TEXT,\n  created_at TEXT NOT NULL,\n  created_by TEXT,\n  is_sample INTEGER NOT NULL DEFAULT 0\n, amount_cents INTEGER)"
+    },
+    {
+      "type": "table",
+      "name": "leave_requests",
+      "tbl_name": "leave_requests",
+      "sql": "CREATE TABLE leave_requests (\n  id TEXT PRIMARY KEY,\n  user_id TEXT NOT NULL,\n  kind TEXT NOT NULL,\n  start_date TEXT NOT NULL,\n  end_date TEXT NOT NULL,\n  days REAL,\n  reason TEXT,\n  status TEXT NOT NULL,\n  decided_by TEXT,\n  decided_at TEXT,\n  created_at TEXT NOT NULL,\n  is_sample INTEGER NOT NULL DEFAULT 0\n)"
+    },
+    {
+      "type": "table",
+      "name": "d1_migrations",
+      "tbl_name": "d1_migrations",
+      "sql": "CREATE TABLE d1_migrations (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    name TEXT UNIQUE,\n    applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP\n  )"
+    },
+    {
+      "type": "table",
+      "name": "app_settings",
+      "tbl_name": "app_settings",
+      "sql": "CREATE TABLE app_settings (\n    key TEXT PRIMARY KEY,\n    value TEXT NOT NULL,\n    updated_at TEXT,\n    updated_by TEXT\n  )"
+    },
+    {
+      "type": "index",
+      "name": "idx_events_date",
+      "tbl_name": "events",
+      "sql": "CREATE INDEX idx_events_date ON events(date)"
+    },
+    {
+      "type": "index",
+      "name": "idx_requests_date",
+      "tbl_name": "requests",
+      "sql": "CREATE INDEX idx_requests_date ON requests(date)"
+    },
+    {
+      "type": "index",
+      "name": "idx_requests_status",
+      "tbl_name": "requests",
+      "sql": "CREATE INDEX idx_requests_status ON requests(status)"
+    },
+    {
+      "type": "index",
+      "name": "idx_shifts_staff",
+      "tbl_name": "shifts",
+      "sql": "CREATE INDEX idx_shifts_staff ON shifts(staff_id, date)"
+    },
+    {
+      "type": "index",
+      "name": "idx_tasks_staff",
+      "tbl_name": "tasks",
+      "sql": "CREATE INDEX idx_tasks_staff ON tasks(staff_id)"
+    },
+    {
+      "type": "index",
+      "name": "idx_attendance_staff",
+      "tbl_name": "attendance",
+      "sql": "CREATE INDEX idx_attendance_staff ON attendance(staff_id, date)"
+    },
+    {
+      "type": "index",
+      "name": "idx_sessions_user",
+      "tbl_name": "sessions",
+      "sql": "CREATE INDEX idx_sessions_user ON sessions(user_id)"
+    },
+    {
+      "type": "index",
+      "name": "idx_leads_status",
+      "tbl_name": "leads",
+      "sql": "CREATE INDEX idx_leads_status ON leads(status)"
+    },
+    {
+      "type": "index",
+      "name": "idx_quotes_status",
+      "tbl_name": "quotes",
+      "sql": "CREATE INDEX idx_quotes_status ON quotes(status)"
+    },
+    {
+      "type": "index",
+      "name": "idx_payments_event",
+      "tbl_name": "payments",
+      "sql": "CREATE INDEX idx_payments_event ON payments(event_id)"
+    },
+    {
+      "type": "index",
+      "name": "idx_payments_date",
+      "tbl_name": "payments",
+      "sql": "CREATE INDEX idx_payments_date ON payments(received_at)"
+    },
+    {
+      "type": "index",
+      "name": "idx_checklists_assigned",
+      "tbl_name": "checklists",
+      "sql": "CREATE INDEX idx_checklists_assigned ON checklists(assigned_to, status)"
+    },
+    {
+      "type": "index",
+      "name": "idx_issues_status",
+      "tbl_name": "issues",
+      "sql": "CREATE INDEX idx_issues_status ON issues(status)"
+    },
+    {
+      "type": "index",
+      "name": "idx_inventory_category",
+      "tbl_name": "inventory_items",
+      "sql": "CREATE INDEX idx_inventory_category ON inventory_items(category)"
+    },
+    {
+      "type": "index",
+      "name": "idx_moves_item",
+      "tbl_name": "inventory_moves",
+      "sql": "CREATE INDEX idx_moves_item ON inventory_moves(item_id)"
+    },
+    {
+      "type": "index",
+      "name": "idx_expenses_date",
+      "tbl_name": "expenses",
+      "sql": "CREATE INDEX idx_expenses_date ON expenses(date)"
+    },
+    {
+      "type": "index",
+      "name": "idx_audit_at",
+      "tbl_name": "audit_log",
+      "sql": "CREATE INDEX idx_audit_at ON audit_log(at)"
+    },
+    {
+      "type": "index",
+      "name": "idx_sessions_token_hash",
+      "tbl_name": "sessions",
+      "sql": "CREATE UNIQUE INDEX idx_sessions_token_hash ON sessions(token_hash)"
+    },
+    {
+      "type": "index",
+      "name": "idx_audit_entity",
+      "tbl_name": "audit_log",
+      "sql": "CREATE INDEX idx_audit_entity ON audit_log(entity, entity_id)"
+    },
+    {
+      "type": "index",
+      "name": "idx_clients_name",
+      "tbl_name": "clients",
+      "sql": "CREATE INDEX idx_clients_name ON clients(name)"
+    },
+    {
+      "type": "index",
+      "name": "idx_leads_assigned",
+      "tbl_name": "leads",
+      "sql": "CREATE INDEX idx_leads_assigned ON leads(assigned_to)"
+    },
+    {
+      "type": "index",
+      "name": "idx_leads_stage",
+      "tbl_name": "leads",
+      "sql": "CREATE INDEX idx_leads_stage ON leads(status)"
+    },
+    {
+      "type": "index",
+      "name": "idx_quote_lines_quote",
+      "tbl_name": "quote_lines",
+      "sql": "CREATE INDEX idx_quote_lines_quote ON quote_lines(quote_id)"
+    },
+    {
+      "type": "index",
+      "name": "idx_payments_voided",
+      "tbl_name": "payments",
+      "sql": "CREATE INDEX idx_payments_voided ON payments(voided_at)"
+    },
+    {
+      "type": "index",
+      "name": "idx_hk_templates_kind",
+      "tbl_name": "hk_templates",
+      "sql": "CREATE INDEX idx_hk_templates_kind ON hk_templates(kind)"
+    },
+    {
+      "type": "index",
+      "name": "idx_allocations_event",
+      "tbl_name": "event_item_allocations",
+      "sql": "CREATE INDEX idx_allocations_event ON event_item_allocations(event_id)"
+    },
+    {
+      "type": "index",
+      "name": "idx_accounts_type",
+      "tbl_name": "accounts",
+      "sql": "CREATE INDEX idx_accounts_type ON accounts(type)"
+    },
+    {
+      "type": "index",
+      "name": "idx_payroll_lines_period",
+      "tbl_name": "payroll_lines",
+      "sql": "CREATE INDEX idx_payroll_lines_period ON payroll_lines(period_id)"
+    },
+    {
+      "type": "index",
+      "name": "idx_advances_user",
+      "tbl_name": "cash_advances",
+      "sql": "CREATE INDEX idx_advances_user ON cash_advances(user_id)"
+    },
+    {
+      "type": "index",
+      "name": "idx_leave_user",
+      "tbl_name": "leave_requests",
+      "sql": "CREATE INDEX idx_leave_user ON leave_requests(user_id, status)"
+    },
+    {
+      "type": "index",
+      "name": "idx_events_from_request",
+      "tbl_name": "events",
+      "sql": "CREATE UNIQUE INDEX idx_events_from_request\n  ON events(from_request)\n  WHERE from_request IS NOT NULL"
+    },
+    {
+      "type": "index",
+      "name": "idx_quotes_number",
+      "tbl_name": "quotes",
+      "sql": "CREATE UNIQUE INDEX idx_quotes_number ON quotes(number)"
+    },
+    {
+      "type": "index",
+      "name": "idx_contracts_number",
+      "tbl_name": "contracts",
+      "sql": "CREATE UNIQUE INDEX idx_contracts_number ON contracts(number)"
+    },
+    {
+      "type": "index",
+      "name": "idx_payments_receipt_no",
+      "tbl_name": "payments",
+      "sql": "CREATE UNIQUE INDEX idx_payments_receipt_no ON payments(receipt_no) WHERE receipt_no IS NOT NULL AND receipt_no != ''"
+    },
+    {
+      "type": "index",
+      "name": "idx_purchase_orders_number",
+      "tbl_name": "purchase_orders",
+      "sql": "CREATE UNIQUE INDEX idx_purchase_orders_number ON purchase_orders(number)"
+    },
+    {
+      "type": "index",
+      "name": "idx_events_quote_id_unique",
+      "tbl_name": "events",
+      "sql": "CREATE UNIQUE INDEX idx_events_quote_id_unique ON events(quote_id) WHERE quote_id IS NOT NULL"
+    },
+    {
+      "type": "index",
+      "name": "idx_contracts_quote_id_unique",
+      "tbl_name": "contracts",
+      "sql": "CREATE UNIQUE INDEX idx_contracts_quote_id_unique ON contracts(quote_id) WHERE quote_id IS NOT NULL"
+    },
+    {
+      "type": "view",
+      "name": "v_stock_on_hand",
+      "tbl_name": "v_stock_on_hand",
+      "sql": "CREATE VIEW v_stock_on_hand AS\n  SELECT\n    i.id AS item_id,\n    i.name,\n    i.sku,\n    i.category,\n    i.unit,\n    i.consumable,\n    i.reorder_level,\n    i.unit_cost,\n    i.is_sample,\n    IFNULL((\n      SELECT SUM(IFNULL(m.signed_qty, CASE\n        WHEN m.kind IN ('receive', 'return') THEN m.qty\n        WHEN m.kind IN ('issue', 'damage', 'loss') THEN -m.qty\n        WHEN m.kind = 'adjust' THEN m.qty\n        ELSE 0\n      END))\n      FROM inventory_moves m WHERE m.item_id = i.id\n    ), i.qty_on_hand) AS qty_on_hand\n  FROM inventory_items i"
+    },
+    {
+      "type": "view",
+      "name": "v_event_balance",
+      "tbl_name": "v_event_balance",
+      "sql": "CREATE VIEW v_event_balance AS\n  SELECT\n    e.id AS event_id,\n    e.date,\n    e.client,\n    e.title,\n    e.status,\n    e.is_sample,\n    IFNULL(e.contract_total, e.fee) AS contract_total,\n    IFNULL((\n      SELECT SUM(IFNULL(p.amount_cents, CAST(ROUND(p.amount * 100) AS INTEGER))) / 100.0 FROM payments p\n      WHERE p.event_id = e.id AND p.voided_at IS NULL AND p.kind != 'refund'\n    ), 0) - IFNULL((\n      SELECT SUM(IFNULL(p.amount_cents, CAST(ROUND(p.amount * 100) AS INTEGER))) / 100.0 FROM payments p\n      WHERE p.event_id = e.id AND p.voided_at IS NULL AND p.kind = 'refund'\n    ), 0) AS collected,\n    IFNULL(e.contract_total, e.fee) - (\n      IFNULL((\n        SELECT SUM(IFNULL(p.amount_cents, CAST(ROUND(p.amount * 100) AS INTEGER))) / 100.0 FROM payments p\n        WHERE p.event_id = e.id AND p.voided_at IS NULL AND p.kind != 'refund'\n      ), 0) - IFNULL((\n        SELECT SUM(IFNULL(p.amount_cents, CAST(ROUND(p.amount * 100) AS INTEGER))) / 100.0 FROM payments p\n        WHERE p.event_id = e.id AND p.voided_at IS NULL AND p.kind = 'refund'\n      ), 0)\n    ) AS balance\n  FROM events e\n  WHERE e.status != 'Cancelled'"
+    },
+    {
+      "type": "trigger",
+      "name": "trg_payments_amount_ai",
+      "tbl_name": "payments",
+      "sql": "CREATE TRIGGER trg_payments_amount_ai AFTER INSERT ON payments\nWHEN NEW.amount_cents IS NULL AND NEW.amount IS NOT NULL\nBEGIN\n  UPDATE payments SET amount_cents = CAST(ROUND(NEW.amount * 100) AS INTEGER) WHERE id = NEW.id;\nEND"
+    },
+    {
+      "type": "trigger",
+      "name": "trg_payments_amount_au",
+      "tbl_name": "payments",
+      "sql": "CREATE TRIGGER trg_payments_amount_au AFTER UPDATE OF amount ON payments\nWHEN NEW.amount IS NOT NULL\nBEGIN\n  UPDATE payments SET amount_cents = CAST(ROUND(NEW.amount * 100) AS INTEGER) WHERE id = NEW.id;\nEND"
+    },
+    {
+      "type": "trigger",
+      "name": "trg_payments_cents_au",
+      "tbl_name": "payments",
+      "sql": "CREATE TRIGGER trg_payments_cents_au AFTER UPDATE OF amount_cents ON payments\nWHEN NEW.amount_cents IS NOT NULL\nBEGIN\n  UPDATE payments SET amount = CAST(ROUND(NEW.amount_cents / 100.0) AS INTEGER) WHERE id = NEW.id AND IFNULL(amount, -1) != CAST(ROUND(NEW.amount_cents / 100.0) AS INTEGER);\nEND"
+    },
+    {
+      "type": "trigger",
+      "name": "trg_quotes_totals_ai",
+      "tbl_name": "quotes",
+      "sql": "CREATE TRIGGER trg_quotes_totals_ai AFTER INSERT ON quotes\nWHEN NEW.total_cents IS NULL AND NEW.total IS NOT NULL\nBEGIN\n  UPDATE quotes SET\n    subtotal_cents = CAST(ROUND(NEW.subtotal * 100) AS INTEGER),\n    discount_cents = CAST(ROUND(NEW.discount * 100) AS INTEGER),\n    total_cents = CAST(ROUND(NEW.total * 100) AS INTEGER)\n  WHERE id = NEW.id;\nEND"
+    },
+    {
+      "type": "trigger",
+      "name": "trg_quotes_totals_au",
+      "tbl_name": "quotes",
+      "sql": "CREATE TRIGGER trg_quotes_totals_au AFTER UPDATE OF subtotal, discount, total ON quotes\nBEGIN\n  UPDATE quotes SET\n    subtotal_cents = CAST(ROUND(NEW.subtotal * 100) AS INTEGER),\n    discount_cents = CAST(ROUND(NEW.discount * 100) AS INTEGER),\n    total_cents = CAST(ROUND(NEW.total * 100) AS INTEGER)\n  WHERE id = NEW.id;\nEND"
+    },
+    {
+      "type": "trigger",
+      "name": "trg_expenses_amount_ai",
+      "tbl_name": "expenses",
+      "sql": "CREATE TRIGGER trg_expenses_amount_ai AFTER INSERT ON expenses\nWHEN NEW.amount_cents IS NULL AND NEW.amount IS NOT NULL\nBEGIN\n  UPDATE expenses SET amount_cents = CAST(ROUND(NEW.amount * 100) AS INTEGER), vat_cents = CAST(ROUND(IFNULL(NEW.vat, 0) * 100) AS INTEGER) WHERE id = NEW.id;\nEND"
+    },
+    {
+      "type": "trigger",
+      "name": "trg_expenses_amount_au",
+      "tbl_name": "expenses",
+      "sql": "CREATE TRIGGER trg_expenses_amount_au AFTER UPDATE OF amount, vat ON expenses\nBEGIN\n  UPDATE expenses SET amount_cents = CAST(ROUND(NEW.amount * 100) AS INTEGER), vat_cents = CAST(ROUND(IFNULL(NEW.vat, 0) * 100) AS INTEGER) WHERE id = NEW.id;\nEND"
+    }
+  ],
+  "migrations": [
+    {
+      "id": 1,
+      "name": "0001_baseline.sql",
+      "applied_at": "2026-11-25 16:44:48"
+    },
+    {
+      "id": 2,
+      "name": "0002_round2.sql",
+      "applied_at": "2026-11-25 16:45:35"
+    },
+    {
+      "id": 3,
+      "name": "0003_round3.sql",
+      "applied_at": "2026-11-25 17:12:48"
+    },
+    {
+      "id": 4,
+      "name": "0004_round5.sql",
+      "applied_at": "2026-11-25 18:04:00"
+    },
+    {
+      "id": 5,
+      "name": "0005_demo_mode.sql",
+      "applied_at": "2026-11-25 19:30:00"
+    }
+  ]
+}

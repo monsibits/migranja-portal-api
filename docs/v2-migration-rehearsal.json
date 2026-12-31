@@ -1,0 +1,166 @@
+{
+  "source": "read-only live schema export",
+  "exported_at": "2026-12-31T04:30:52.026Z",
+  "source_database": "43708e46-0ba5-49da-b91c-4da2b41ee1a0",
+  "target": "local temporary SQLite",
+  "data": "synthetic",
+  "initial_migrations": [
+    {
+      "id": 1,
+      "name": "0001_baseline.sql",
+      "applied_at": "2026-11-25 16:44:48"
+    },
+    {
+      "id": 2,
+      "name": "0002_round2.sql",
+      "applied_at": "2026-11-25 16:45:35"
+    },
+    {
+      "id": 3,
+      "name": "0003_round3.sql",
+      "applied_at": "2026-11-25 17:12:48"
+    },
+    {
+      "id": 4,
+      "name": "0004_round5.sql",
+      "applied_at": "2026-11-25 18:04:00"
+    },
+    {
+      "id": 5,
+      "name": "0005_demo_mode.sql",
+      "applied_at": "2026-11-25 19:30:00"
+    }
+  ],
+  "steps": [
+    {
+      "migration": "0006_phase1_event_mode.sql",
+      "status": "passed",
+      "ms": 13.85,
+      "sha256": "a9807835d6f64c3fca0ac0d0db40b402f620bff5e44c462061e002886e380814",
+      "tables": 53,
+      "foreign_key_issues": 0
+    },
+    {
+      "migration": "0007_round1b_sync.sql",
+      "status": "passed",
+      "ms": 4.38,
+      "sha256": "8f15fbaa2b1f633cebf23a7189702215760b26b204ccb4df47ae6669b5b9b1b8",
+      "tables": 53,
+      "foreign_key_issues": 0
+    },
+    {
+      "migration": "0008_phase2_pos.sql",
+      "status": "passed",
+      "ms": 4.55,
+      "sha256": "9c4a29fae123da024c8eb2623c41491518fc0da67d560eb420a1b66051ed643a",
+      "tables": 72,
+      "foreign_key_issues": 0
+    },
+    {
+      "migration": "0009_phase3_client_links.sql",
+      "status": "passed",
+      "ms": 1.84,
+      "sha256": "bfbb06400859bc435d211f2f52b072fad82385c56704e1ac09db7c4ad21846cd",
+      "tables": 75,
+      "foreign_key_issues": 0
+    },
+    {
+      "migration": "0010_phase3_slice2.sql",
+      "status": "passed",
+      "ms": 1.82,
+      "sha256": "f4e64e4b572262745253b416676f13e83618e6f60cfe57f87da29d478f1b3a24",
+      "tables": 79,
+      "foreign_key_issues": 0
+    },
+    {
+      "migration": "0011_contract_version_history.sql",
+      "status": "passed",
+      "ms": 9.4,
+      "sha256": "31bf5e816e59d8f1f568af8e9ddcd20e477283d30dfde4ed132c8ec84fab613d",
+      "tables": 79,
+      "foreign_key_issues": 0
+    },
+    {
+      "migration": "0012_signed_contract_locks.sql",
+      "status": "passed",
+      "ms": 2.07,
+      "sha256": "113bc8f25723dc21bcc40d48545136d326f79286107d5b57b3bbf41d844bd0fb",
+      "tables": 80,
+      "foreign_key_issues": 0
+    },
+    {
+      "migration": "0013_phase4_post_event_feedback.sql",
+      "status": "passed",
+      "ms": 1.56,
+      "sha256": "8b1dc083de2ba01aefe8a7a2089f0c77e8afbd857b461fe3f09ef70198956e62",
+      "tables": 81,
+      "foreign_key_issues": 0
+    },
+    {
+      "migration": "0014_phase4_feedback_last_editor.sql",
+      "status": "passed",
+      "ms": 5.56,
+      "sha256": "cf1e901acd36ff3e2ab9e7011aa16757c8f991c534321236c9594726c2956353",
+      "tables": 81,
+      "foreign_key_issues": 0
+    }
+  ],
+  "initial_tables": 46,
+  "migration_0011_versions_preserved": 2,
+  "existing_data_differences": [],
+  "existing_counts": {
+    "contracts": 2,
+    "events": 2,
+    "payments": 2,
+    "quotes": 2
+  },
+  "final_tables": 81,
+  "final_migrations": [
+    "0001_baseline.sql",
+    "0002_round2.sql",
+    "0003_round3.sql",
+    "0004_round5.sql",
+    "0005_demo_mode.sql",
+    "0006_phase1_event_mode.sql",
+    "0007_round1b_sync.sql",
+    "0008_phase2_pos.sql",
+    "0009_phase3_client_links.sql",
+    "0010_phase3_slice2.sql",
+    "0011_contract_version_history.sql",
+    "0012_signed_contract_locks.sql",
+    "0013_phase4_post_event_feedback.sql",
+    "0014_phase4_feedback_last_editor.sql"
+  ],
+  "schema_compared_with_fresh": {
+    "only_rehearsed": [],
+    "only_fresh": [],
+    "different_sql": [
+      "table:announcements",
+      "table:areas",
+      "table:audit_log",
+      "table:contracts",
+      "table:event_details",
+      "table:events",
+      "table:expenses",
+      "table:inventory_items",
+      "table:inventory_moves",
+      "table:issues",
+      "table:leads",
+      "table:packages",
+      "table:payments",
+      "table:petty_cash",
+      "table:quotes",
+      "table:requests",
+      "table:staff_profiles",
+      "table:users"
+    ],
+    "different_columns_or_foreign_keys": [
+      "d1_migrations"
+    ]
+  },
+  "simulated_failure": "no such table: missing_table",
+  "simulated_failure_rolled_back": true,
+  "integrity": "ok",
+  "foreign_key_issues": 0,
+  "scratch_deleted": true
+}
