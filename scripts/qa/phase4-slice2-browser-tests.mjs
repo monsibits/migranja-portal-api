@@ -131,7 +131,7 @@ try {
           await context.setOffline(true);
           await page.evaluate(() => Object.defineProperty(navigator, "onLine", { configurable: true, get: () => false }));
           await form.locator('button[type="submit"]').click();
-          await page.waitForFunction(() => /needs a connection/.test(document.querySelector("[data-event-staff] [data-form-error]")?.textContent || ""));
+          await page.waitForFunction(() => /Assignment changes need a connection./.test(document.querySelector("[data-event-staff] [data-form-error]")?.textContent || ""));
           await context.setOffline(false);
         }
       } finally { await context.close(); }
