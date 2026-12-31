@@ -8,6 +8,7 @@ import { handlePhase2 } from "./phase2.js";
 import { handlePhase3, handleClientPortal, handleClientSlice2 } from "./phase3.js";
 import { handlePhase4 } from "./phase4.js";
 import { handlePhase4Schedule } from "./phase4-schedule.js";
+import { handlePhase4Report } from "./phase4-report.js";
 
 const ALLOWED_ORIGINS = [
   "https://www.migranjaevents.com",
@@ -649,6 +650,9 @@ async function handle(request, env, url, requestId) {
 
   const p4sResponse = await handlePhase4Schedule(request, env, user, url);
   if (p4sResponse) return p4sResponse;
+
+  const p4rResponse = await handlePhase4Report(request, env, user, url);
+  if (p4rResponse) return p4rResponse;
 
   const p3Response = await handlePhase3(request, env, user, url);
   if (p3Response) return p3Response;

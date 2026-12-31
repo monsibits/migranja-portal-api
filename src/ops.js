@@ -2503,7 +2503,7 @@ async function eventProfitList(env, request, user) {
   }, 200, request);
 }
 
-async function eventProfitOne(env, request, user, id) {
+export async function eventProfitOne(env, request, user, id) {
   const balance = await env.DB.prepare("SELECT * FROM v_event_balance WHERE event_id = ?").bind(id).first();
   if (!balance) return json({ error: "Event not found." }, 404, request);
   const expenseRows = await listBy(env, request, "SELECT * FROM expenses WHERE event_id = ? AND voided_at IS NULL ORDER BY date", [id]);

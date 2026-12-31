@@ -142,7 +142,7 @@ const contents=await batchRead(loadTables.map(t=>{
  return `SELECT rowid AS __rid,${readable.map(c=>`"${c}"`).join(',')} FROM "${t}"`;
 }));
 loadTables.forEach((t,i)=>data[t]=contents[i]);
-const key=t=>t==='attachment_blobs'?'attachment_id':t==='signature_documents'?'signature_id':t==='payment_proof_files'?'proof_id':t==='lead_followups'?'lead_id':t==='contract_cancellations'?'contract_id':t==='event_details'?'event_id':t==='staff_profiles'?'user_id':'id';
+const key=t=>t==='attachment_blobs'?'attachment_id':t==='signature_documents'?'signature_id':t==='payment_proof_files'?'proof_id':t==='lead_followups'?'lead_id':t==='contract_cancellations'?'contract_id':t==='event_details'||t==='post_event_feedback'?'event_id':t==='staff_profiles'?'user_id':'id';
 const ident=(t,r)=>r[key(t)];
 const selected=Object.fromEntries(Object.keys(data).map(t=>[t,new Set()]));
 const add=(t,r)=>{if(!never.has(t)&&selected[t])selected[t].add(r.__rid);};

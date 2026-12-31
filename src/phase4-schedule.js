@@ -259,3 +259,13 @@ export async function shiftOverlapError(env, staffId, date, start, end, exceptId
   if (!clash.length) return null;
   return `That staff member is already assigned from ${clash[0].start} to ${clash[0].end} on ${clash[0].date}.`;
 }
+
+export async function p4sReportStaff(env, eventId) {
+  const list = await p4sRows(env, `${SHIFT_SELECT} WHERE s.event_id = ? ORDER BY s.date, s.start, u.name`, eventId);
+  const today = todayISO(), now = manilaNow();
+  return Promise.all(list.map(async (s) => ({
+    id: s.id, staff_id: s.staff_id, staff_name: s.staff_name || "", date: s.date, role: s.role || "",
+    call_time: s.start, end_time: s.end,
+    attendance: clockStatus(s, await attendanceFor(env, s.staff_id, s.date), today, now)
+  })));
+}
