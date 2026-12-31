@@ -383,14 +383,17 @@ await test("F1", "Event Mode creates reject missing events and missing photo tar
   ];
   for (const [path, body, entity] of cases) {
     const r = await req(path, { method: "POST", token: staff1Tok, body });
-    assert.equal(r.status, 404, `${entity} direct: ${r.status} ${r.text}`);
+    // Staff cannot access unassigned events; the response does not reveal whether the event exists.
+    assert.equal(r.status, 403, `${entity} staff direct: ${r.status} ${r.text}`);
+    const ownerResult = await req(path, { method: "POST", token: ownerTok, body });
+    assert.equal(ownerResult.status, 404, `${entity} owner direct: ${ownerResult.status} ${ownerResult.text}`);
     const sync = await req("/api/sync", { method: "POST", token: staff1Tok, body: {
       device_id: testDevice1, device_name: "iPad 1 · Pavilion",
       ops: [{ client_uuid: crypto.randomUUID(), entity, payload: { ...body, event_id: missing } }]
     }});
     assert.equal(sync.status, 200);
     assert.equal(sync.json.results[0].ok, false, `${entity} offline create accepted`);
-    assert.equal(sync.json.results[0].status, 404, `${entity} offline: ${sync.text}`);
+    assert.equal(sync.json.results[0].status, 403, `${entity} offline: ${sync.text}`);
   }
   for (const entity of ["event", "checklist", "checklist_item", "incident", "run_sheet_step", "arrival"]) {
     const r = await req("/api/attachments", { method: "POST", token: staff1Tok, body: { entity, entity_id: "missing-photo-target", event_id: todayEventId, ...photo } });

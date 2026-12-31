@@ -223,12 +223,21 @@ try {
       await restoreOnline();
       await cdp.eval(`window.dispatchEvent(new Event('online'))`);
       await new Promise(r => setTimeout(r, 1500));
-      const pending = await cdp.eval(`(async () => {
+      let pending = await cdp.eval(`(async () => {
         const m = await import('/assets/js/portal/offline-db.js');
         const a = await import('/assets/js/portal/api.js');
         const me = await a.api('/api/auth/me');
         return m.getPendingCount(me.user.id);
       })()`);
+      for (let attempt = 0; pending !== 0 && attempt < 30; attempt++) {
+        await new Promise(r => setTimeout(r, 500));
+        pending = await cdp.eval(`(async () => {
+          const m = await import('/assets/js/portal/offline-db.js');
+          const a = await import('/assets/js/portal/api.js');
+          const me = await a.api('/api/auth/me');
+          return m.getPendingCount(me.user.id);
+        })()`);
+      }
       assert.equal(pending, 0, "Offline changes did not sync automatically");
       await cdp.eval(`window.location.hash = ${JSON.stringify("#/event-mode?event=" + encodeURIComponent(browserEventId) + "&section=arrivals")}`);
       await cdp.waitFor(`Boolean(document.querySelector('[data-add-arrival]'))`);

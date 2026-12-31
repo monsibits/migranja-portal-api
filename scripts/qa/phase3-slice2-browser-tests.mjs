@@ -130,7 +130,7 @@ async function revoke(link) {
 async function waitUnavailable(page) {
   await page.waitForFunction(() => /no longer available/.test(document.querySelector("#client-main")?.textContent || ""));
   const text = await page.textContent("#client-main");
-  assert(!text.includes("Payment schedule") && !text.includes("Sign your contract") && !text.includes("Your signed contract"), "documents still shown after revoke");
+  assert(!text.includes("Payment schedule") && !text.includes("Sign your contract") && !text.includes("Your signed contract") && !text.includes("Signed contract"), "documents still shown after revoke");
   assert(await page.locator("#proof-file, .client-canvas, .signed-copy").count() === 0, "private controls still shown");
 }
 async function draw(page) {
@@ -223,7 +223,10 @@ try {
     await page.getByRole("button", { name: "Sign contract" }).click();
     const res = await response;
     assert(res.status() === 201, `sign ${res.status()} ${await res.text()}`);
-    await page.waitForSelector("text=Your signed contract");
+    await page.waitForSelector(".client-signed-card");
+    assert.equal(await page.locator(".client-signed-card").count(), 1, "expected one signed contract card");
+    assert.match(await page.textContent(".client-signed-card h2"), /^Signed contract/);
+    assert.equal(await page.locator(".client-signed-card .client-technical[open]").count(), 0, "technical details should start collapsed");
     await page.getByRole("button", { name: "View and print signed copy" }).click();
     await page.waitForSelector(".signed-copy");
     const copy = await page.textContent(".signed-copy");
@@ -323,7 +326,7 @@ try {
           await page.waitForSelector("text=Next step:");
           const detail = await page.textContent("[data-proof-detail]");
           assert(/record the payment manually/i.test(detail), "manual step missing");
-          assert(detail.includes("2027-01-04") && detail.includes("2027-05-03"), "schedule missing from review");
+          assert(detail.includes("Jan 4, 2027") && detail.includes("May 3, 2027"), "schedule missing from review");
           await layout.check(page, "owner-proof-review");
           await page.setViewportSize(sizes[0][1]);
           await page.locator("[data-proof-detail]").screenshot({ path: `${shots}/owner-proof-review-390x844.png` });

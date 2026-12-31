@@ -84,10 +84,11 @@ try {
 
   await test("Week controls move to previous, next and current week", async () => {
     await oversight(page);
-    const waitWeek = async (w) => showText(page, `Week of ${w.start} to ${w.end}`);
+    const displayDate = (v) => new Intl.DateTimeFormat("en-PH", { timeZone: "Asia/Manila", year: "numeric", month: "short", day: "numeric" }).format(new Date(`${v}T04:00:00Z`));
+    const waitWeek = async (w) => showText(page, `Week of ${displayDate(w.start)} to ${displayDate(w.end)}`);
     await page.getByRole("link", { name: "Previous week" }).click();
     const today = dashboard.week;
-    await page.waitForFunction((s) => document.querySelector("#main")?.textContent.includes(`Week of ${s} `), today.previous);
+    await page.waitForFunction((s) => document.querySelector("#main")?.textContent.includes(`Week of ${s} `), displayDate(today.previous));
     const previous = (await req(owner, "GET", `/api/oversight?week=${today.previous}`)).data;
     assert.ok(previous.week.start < today.start);
     await page.getByRole("link", { name: "Next week" }).click();
@@ -142,10 +143,21 @@ try {
     await page.setViewportSize({ width: 768, height: 1024 });
     await go(page, "#/finances");
     await page.waitForSelector(".finance-table tbody tr");
+    // Finances uses stacked cards on the portrait iPad; retain the column-width check on desktop.
+    const cards = await page.$$eval(".finance-table tbody tr", (rows) => rows.every((r) => {
+      const box = r.getBoundingClientRect();
+      return getComputedStyle(r).display === "block" && box.left >= 0 && box.right <= innerWidth + 1;
+    }));
+    assert.ok(cards, "Finances should use stacked cards without overflow on the portrait iPad");
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+    await page.screenshot({ path: `${out}/finances-768x1024.png`, fullPage: true });
+    await page.setViewportSize({ width: 1280, height: 800 });
     const cols = await page.$$eval(".finance-table thead th", (els) => els.map((e) => ({ min: parseFloat(getComputedStyle(e).minWidth), width: e.getBoundingClientRect().width })));
     assert.ok(cols[0].width >= 96 && cols[1].width >= 220 && cols.slice(2).every((c) => c.width >= 120), JSON.stringify(cols));
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
-    await page.screenshot({ path: `${out}/finances-768x1024.png`, fullPage: true });
+    await page.setViewportSize({ width: 1280, height: 800 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+    await page.setViewportSize({ width: 768, height: 1024 });
   });
 
   await test("LOW: Sales dates and document numbers stay on one line", async () => {
@@ -223,7 +235,7 @@ try {
     // Wait for the saved contract view to finish refreshing before navigating away.
     await page.waitForFunction((cid) => {
       const row = document.querySelector(`[data-edit-contract="${cid}"]`)?.closest("tr");
-      return row && row.children[3]?.textContent.trim() === "cancelled";
+      return row && row.children[3]?.textContent.trim() === "Cancelled";
     }, id);
     const contracts = (await req(owner, "GET", "/api/contracts")).data.contracts;
     assert.equal(contracts.find((c) => c.id === id).status, "cancelled");
