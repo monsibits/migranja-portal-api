@@ -128,7 +128,12 @@ try {
       try { await showText(page, text); }
       catch (e) { throw new Error(`${key}: ${await page.locator("#main").innerText()}`); }
       assert.equal(await page.locator("[data-oversight-kpis]").count(), 0);
-      if (group === "unsigned_contracts" || key === "overdue-contract") assert.equal(await page.locator("#main tbody tr").count(), 1);
+      if (group === "unsigned_contracts" || key === "overdue-contract") assert.equal(await page.locator("#main tbody tr:not([data-installment])").count(), 1);
+      if (group === "overdue_payments") {
+        const highlighted = page.locator("#main [data-installment].is-highlighted");
+        assert.equal(await highlighted.count(), 1);
+        assert.equal(await highlighted.getAttribute("data-installment"), item.id);
+      }
       if (key === "missed-pre") assert.equal(await page.locator("#main .hk-job").count(), 1);
     }
   });
