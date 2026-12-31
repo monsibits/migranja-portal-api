@@ -873,7 +873,7 @@ async function proofDetail(request, env, user, id) {
   const schedule = await scheduleFor(env, contract, p.quote_id ? { id: p.quote_id } : null);
   const response = json({
     proof: {
-      id: p.id, status: p.status, created_at: p.created_at, mime: p.mime, bytes: p.bytes, filename: p.filename, note: p.note,
+      id: p.id, attachment_id: p.attachment_id, status: p.status, created_at: p.created_at, mime: p.mime, bytes: p.bytes, filename: p.filename, note: p.note,
       contract_id: contract ? contract.id : null, contract_number: contract ? contract.number : null, client_name: contract ? contract.client_name : null,
       file_data_url: blob ? `data:${p.mime};base64,${blob.data_base64}` : null
     },

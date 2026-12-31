@@ -25,6 +25,7 @@ import {
   vOneOf,
   vStr
 } from "./index.js";
+import { staffAssignedEventIds } from "./event-access.js";
 
 
 const LEAD_STAGES = ["new", "contacted", "quoted", "won", "lost"];
@@ -512,7 +513,11 @@ async function dashboard(env, request, user) {
   const { from, to, days } = monthRange(year, month);
   const staff = user.role === "staff";
 
-  const events = (await env.DB.prepare("SELECT id, date, client, title, status, fee, deposit, contract_total, is_sample FROM events").all()).results || [];
+  let events = (await env.DB.prepare("SELECT id, date, client, title, status, fee, deposit, contract_total, is_sample FROM events").all()).results || [];
+  if (staff) {
+    const assigned = await staffAssignedEventIds(env, user);
+    events = events.filter((row) => assigned.has(row.id));
+  }
   const taskStmt = staff
     ? env.DB.prepare("SELECT id, status, is_sample FROM tasks WHERE staff_id = ?").bind(user.id)
     : env.DB.prepare("SELECT id, status, is_sample FROM tasks");

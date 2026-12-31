@@ -12,6 +12,7 @@ import {
   vOneOf,
   vStr
 } from "./index.js";
+import { staffOnly, staffAssignedEventIds, canAccessEvent, NOT_ASSIGNED, isPaymentProof } from "./event-access.js";
 
 const INCIDENT_TYPES = ["guest", "damage", "safety", "supplier", "other"];
 const INCIDENT_SEVERITIES = ["low", "medium", "high"];
@@ -450,7 +451,7 @@ async function loadEventModeBundle(env, eventId) {
     `SELECT a.id, a.entity, a.entity_id, a.event_id, a.storage_backend, a.filename, a.mime, a.bytes, a.taken_at, a.uploaded_by, a.device_id, a.client_uuid, a.created_at, a.is_sample, u.name AS uploaded_by_name
      FROM attachments a
      LEFT JOIN users u ON u.id = a.uploaded_by
-     WHERE a.event_id = ?
+     WHERE a.event_id = ? AND IFNULL(a.entity, '') != 'payment_proof'
      ORDER BY a.created_at DESC`
   ).bind(eventId).all()).results || [];
   const attByEntity = {};
@@ -498,7 +499,7 @@ async function loadEventModeBundle(env, eventId) {
   };
 }
 
-async function eventModeHome(env, request) {
+async function eventModeHome(env, request, user) {
   const url = new URL(request.url);
   const today = url.searchParams.get("date") || todayISO();
   const tomorrow = addDaysISO(today, 1);
@@ -513,8 +514,10 @@ async function eventModeHome(env, request) {
   const rawEvents = showAll
     ? (await env.DB.prepare(sql).bind(today).all()).results || []
     : (await env.DB.prepare(sql).bind(today, tomorrow).all()).results || [];
+  const assigned = await staffAssignedEventIds(env, user);
   const events = [];
   for (const raw of rawEvents) {
+    if (assigned && !assigned.has(raw.id)) continue;
     const clean = stripEventForEventMode(raw);
     const counts = await env.DB.prepare(
       `SELECT
@@ -525,11 +528,11 @@ async function eventModeHome(env, request) {
         (SELECT COUNT(*) FROM incidents WHERE event_id = ? AND status = 'open') AS open_incidents,
         (SELECT COUNT(*) FROM event_arrivals WHERE event_id = ?) AS arrivals_total,
         (SELECT COUNT(*) FROM event_arrivals WHERE event_id = ? AND arrived_at IS NOT NULL) AS arrivals_done,
-        (SELECT COUNT(*) FROM attachments WHERE event_id = ?) AS photos`
+        (SELECT COUNT(*) FROM attachments WHERE event_id = ? AND IFNULL(entity, '') != 'payment_proof') AS photos`
     ).bind(raw.id, raw.id, raw.id, raw.id, raw.id, raw.id, raw.id, raw.id).first();
     events.push({ ...clean, counts: counts || {} });
   }
-  return json({ today, tomorrow, events, storage_backend: photoStorageBackend(env) }, 200, request);
+  return json({ today, tomorrow, events, storage_backend: photoStorageBackend(env), ...(assigned ? { assigned_only: true, assigned_event_ids: [...assigned] } : {}) }, 200, request);
 }
 
 async function eventModeOfflineBundle(env, request, user) {
@@ -538,8 +541,10 @@ async function eventModeOfflineBundle(env, request, user) {
   const rawEvents = (await env.DB.prepare(
     "SELECT id FROM events WHERE status != 'Cancelled' AND date >= ? AND date <= ? ORDER BY date ASC"
   ).bind(today, tomorrow).all()).results || [];
+  const assigned = await staffAssignedEventIds(env, user);
   const bundles = [];
   for (const row of rawEvents) {
+    if (assigned && !assigned.has(row.id)) continue;
     const b = await loadEventModeBundle(env, row.id);
     if (b) bundles.push(b);
   }
@@ -551,6 +556,7 @@ async function eventModeOfflineBundle(env, request, user) {
     events: bundles,
     templates,
     storage_backend: photoStorageBackend(env),
+    ...(assigned ? { assigned_only: true, assigned_event_ids: [...assigned] } : {}),
     // Staff assignments for the signed-in person, so "My schedule" opens offline.
     ...(env.PREVIEW_MODE === "1" && user ? { staff_schedule: { ...(await p4sScheduleFor(env, user.id)), downloaded_at: isoNow() } } : {})
   }, 200, request);
@@ -572,6 +578,7 @@ function parseRunSheetTime(value) {
 }
 
 async function generateRunSheetFromTimeline(eventId, request, env, user) {
+  if (!(await canAccessEvent(env, user, eventId))) return json({ error: NOT_ASSIGNED }, 403, request);
   const event = await env.DB.prepare("SELECT id, is_sample FROM events WHERE id = ?").bind(eventId).first();
   if (!event) return json({ error: "Event not found." }, 404, request);
   const body = (await readJson(request)) || {};
@@ -609,6 +616,7 @@ async function applyRunSheetOp(env, user, request, payload, deviceId) {
   if (payload.id) {
     const existing = await env.DB.prepare("SELECT * FROM run_sheet_steps WHERE id = ?").bind(payload.id).first();
     if (!existing) return { error: "Run sheet step not found.", status: 404 };
+    if (!(await canAccessEvent(env, user, existing.event_id))) return { error: NOT_ASSIGNED, status: 403 };
     const status = payload.status ? vOneOf(payload.status, RUN_SHEET_STATUSES, "status") : { value: existing.status };
     if (status.error) return { error: status.error, status: 400 };
     const title = payload.title !== undefined ? String(payload.title).trim().slice(0, 200) : existing.title;
@@ -636,6 +644,7 @@ async function applyRunSheetOp(env, user, request, payload, deviceId) {
   const eventId = String(payload.event_id || "").trim();
   const title = vStr(payload.title, { label: "step title", max: 200 });
   if (!eventId || title.error) return { error: title.error || "event_id is required.", status: 400 };
+  if (!(await canAccessEvent(env, user, eventId))) return { error: NOT_ASSIGNED, status: 403 };
   const event = await findEventModeEvent(env, eventId);
   if (!event) return { error: "Event not found.", status: 404 };
   const parsedTime = parseRunSheetTime(payload.time);
@@ -662,6 +671,7 @@ async function applyRunSheetOp(env, user, request, payload, deviceId) {
 
 async function createChecklistRun(env, user, request, payload, deviceId) {
   const eventId = String(payload.event_id || "").trim();
+  if (eventId && !(await canAccessEvent(env, user, eventId))) return { error: NOT_ASSIGNED, status: 403 };
   const event = await env.DB.prepare("SELECT id, is_sample FROM events WHERE id = ?").bind(eventId).first();
   if (!event) return { error: "Event not found.", status: 404 };
   const phase = vOneOf(String(payload.phase || "walkaround"), CHECKLIST_PHASES, "phase");
@@ -714,6 +724,7 @@ async function patchChecklistItemOp(env, user, request, itemId, payload, deviceI
      FROM checklist_items ci JOIN checklists c ON c.id = ci.checklist_id
      WHERE ci.id = ?`
   ).bind(itemId).first();
+  if (item && !(await canAccessEvent(env, user, item.event_id))) return { error: NOT_ASSIGNED, status: 403 };
   if (!item) return { error: "Checklist item not found.", status: 404 };
   if (item.signed_off_at && user.role === "staff") {
     return { error: "This checklist has been signed off and cannot be edited by staff.", status: 403 };
@@ -755,6 +766,7 @@ async function signOffChecklist(checklistId, request, env, user) {
   }
   const cl = await env.DB.prepare("SELECT * FROM checklists WHERE id = ?").bind(checklistId).first();
   if (!cl) return json({ error: "Checklist not found." }, 404, request);
+  if (!(await canAccessEvent(env, user, cl.event_id))) return json({ error: NOT_ASSIGNED }, 403, request);
   const now = isoNow();
   const sample = cl.is_sample || emSample(user);
   await env.DB.batch([
@@ -781,7 +793,10 @@ async function createAttachmentOp(env, user, request, payload, deviceId) {
   if (!payload.data_base64) return { error: "Photo data is required.", status: 400 };
   if (payload.client_uuid) {
     const dup = await env.DB.prepare("SELECT * FROM attachments WHERE client_uuid = ?").bind(String(payload.client_uuid)).first();
-    if (dup) return { attachment: dup, entity_id: dup.id, deduped: true };
+    if (dup) {
+      if (isPaymentProof(dup) || !(await canAccessEvent(env, user, dup.event_id))) return { error: NOT_ASSIGNED, status: 403 };
+      return { attachment: dup, entity_id: dup.id, deduped: true };
+    }
   }
   let decoded;
   try {
@@ -840,6 +855,7 @@ async function createAttachmentOp(env, user, request, payload, deviceId) {
     }
   }
   const eventId = requestedEventId || target.event_id || null;
+  if (!(await canAccessEvent(env, user, eventId))) return { error: NOT_ASSIGNED, status: 403 };
   if (requestedEventId && target.event_id && requestedEventId !== target.event_id) {
     return { error: "The item for this photo belongs to a different event.", status: 400 };
   }
@@ -873,6 +889,7 @@ async function createAttachmentOp(env, user, request, payload, deviceId) {
 async function createIncidentOp(env, user, request, payload, deviceId) {
   const eventId = String(payload.event_id || "").trim();
   if (!eventId) return { error: "event_id is required.", status: 400 };
+  if (!(await canAccessEvent(env, user, eventId))) return { error: NOT_ASSIGNED, status: 403 };
   const type = vOneOf(String(payload.type || "other"), INCIDENT_TYPES, "type");
   const severity = vOneOf(String(payload.severity || "medium"), INCIDENT_SEVERITIES, "severity");
   const detail = vStr(payload.detail, { label: "incident detail", max: 2000 });
@@ -898,6 +915,7 @@ async function createIncidentOp(env, user, request, payload, deviceId) {
 async function patchIncidentOp(env, user, request, id, payload) {
   const existing = await env.DB.prepare("SELECT * FROM incidents WHERE id = ?").bind(id).first();
   if (!existing) return { error: "Incident not found.", status: 404 };
+  if (!(await canAccessEvent(env, user, existing.event_id))) return { error: NOT_ASSIGNED, status: 403 };
   const status = payload.status ? vOneOf(String(payload.status), INCIDENT_STATUSES, "status") : { value: existing.status };
   if (status.error) return { error: status.error, status: 400 };
   const notes = payload.resolution_notes !== undefined ? String(payload.resolution_notes || "").trim().slice(0, 1000) : (existing.resolution_notes || "");
@@ -927,6 +945,7 @@ async function createArrivalOp(env, user, request, payload, deviceId) {
   const name = vStr(payload.name, { label: "name", max: 160 });
   const kind = vOneOf(String(payload.kind || "supplier"), ARRIVAL_KINDS, "kind");
   if (!eventId || name.error || kind.error) return { error: name.error || kind.error || "event_id is required.", status: 400 };
+  if (!(await canAccessEvent(env, user, eventId))) return { error: NOT_ASSIGNED, status: 403 };
   const event = await findEventModeEvent(env, eventId);
   if (!event) return { error: "Event not found.", status: 404 };
   const id = randomId();
@@ -952,6 +971,7 @@ async function createArrivalOp(env, user, request, payload, deviceId) {
 async function markArrivalOp(env, user, request, id, payload, deviceId) {
   const existing = await env.DB.prepare("SELECT * FROM event_arrivals WHERE id = ?").bind(id).first();
   if (!existing) return { error: "Arrival not found.", status: 404 };
+  if (!(await canAccessEvent(env, user, existing.event_id))) return { error: NOT_ASSIGNED, status: 403 };
   const now = isoNow();
   const arrivedAt = payload.arrived === false ? null : (payload.arrived_at || existing.arrived_at || now);
   const arrivedBy = arrivedAt ? (existing.arrived_by || user.id) : null;
@@ -972,6 +992,22 @@ async function markArrivalOp(env, user, request, id, payload, deviceId) {
     "SELECT a.*, u.name AS arrived_by_name FROM event_arrivals a LEFT JOIN users u ON u.id = a.arrived_by WHERE a.id = ?"
   ).bind(id).first();
   return { arrival, entity_id: id };
+}
+
+async function syncOpEventId(env, entity, payload, entityId) {
+  if (payload.event_id) return String(payload.event_id);
+  const lookups = {
+    attachment: "SELECT event_id FROM attachments WHERE id = ?",
+    checklist_run: "SELECT event_id FROM checklists WHERE id = ?",
+    checklist_item: "SELECT c.event_id FROM checklist_items ci JOIN checklists c ON c.id = ci.checklist_id WHERE ci.id = ?",
+    run_sheet_step: "SELECT event_id FROM run_sheet_steps WHERE id = ?",
+    incident: "SELECT event_id FROM incidents WHERE id = ?",
+    arrival: "SELECT event_id FROM event_arrivals WHERE id = ?"
+  };
+  const id = payload.id || entityId;
+  if (!id || !lookups[entity]) return null;
+  const row = await env.DB.prepare(lookups[entity]).bind(String(id)).first();
+  return row ? row.event_id : null;
 }
 
 async function handleSyncBatch(request, env, user) {
@@ -1011,6 +1047,10 @@ async function handleSyncBatch(request, env, user) {
       continue;
     }
     const prior = await env.DB.prepare("SELECT entity_id, result_json FROM sync_ops WHERE client_uuid = ?").bind(clientUuid).first();
+    if (prior && staffOnly(user) && !(await canAccessEvent(env, user, await syncOpEventId(env, entity, payload, prior.entity_id)))) {
+      resultSlots.push({ index, row: { client_uuid: clientUuid, ok: false, status: 403, error: NOT_ASSIGNED } });
+      continue;
+    }
     if (prior) {
       let cached = null;
       try { cached = JSON.parse(prior.result_json || "null"); } catch {}
@@ -1052,11 +1092,13 @@ async function handleSyncBatch(request, env, user) {
   resultSlots.sort((a, b) => a.index - b.index);
   for (const slot of resultSlots) results.push(slot.row);
 
+  const assigned = await staffAssignedEventIds(env, user);
   return json({
     ok: true,
     device_id: deviceId,
     synced_at: isoNow(),
     storage_backend: photoStorageBackend(env),
+    ...(assigned ? { assigned_only: true, assigned_event_ids: [...assigned] } : {}),
     results
   }, 200, request);
 }
@@ -1088,7 +1130,7 @@ export async function handleEventMode(request, env, user, url) {
     return json({ ok: true, reset: dev.id }, 200, request);
   }
   if (path === "/api/event-mode/home" && method === "GET") {
-    return eventModeHome(env, request);
+    return eventModeHome(env, request, user);
   }
   if (path === "/api/event-mode/offline-bundle" && method === "GET") {
     return eventModeOfflineBundle(env, request, user);
@@ -1098,6 +1140,7 @@ export async function handleEventMode(request, env, user, url) {
     return json({ templates }, 200, request);
   }
   if (parts[0] === "api" && parts[1] === "event-mode" && parts[2] === "event" && parts[3] && method === "GET") {
+    if (!(await canAccessEvent(env, user, parts[3]))) return json({ error: NOT_ASSIGNED }, 403, request);
     const bundle = await loadEventModeBundle(env, parts[3]);
     if (!bundle) return json({ error: "Event not found." }, 404, request);
     const templates = await listEventModeTemplates(env);
@@ -1140,6 +1183,7 @@ export async function handleEventMode(request, env, user, url) {
     return signOffChecklist(parts[3], request, env, user);
   }
   if (parts[0] === "api" && parts[1] === "event-mode" && parts[2] === "events" && parts[3] && parts[4] === "arrivals" && method === "GET") {
+    if (!(await canAccessEvent(env, user, parts[3]))) return json({ error: NOT_ASSIGNED }, 403, request);
     const arrivals = (await env.DB.prepare(
       "SELECT a.*, u.name AS arrived_by_name FROM event_arrivals a LEFT JOIN users u ON u.id = a.arrived_by WHERE a.event_id = ? ORDER BY a.expected_at ASC"
     ).bind(parts[3]).all()).results || [];
@@ -1161,11 +1205,16 @@ export async function handleEventMode(request, env, user, url) {
   }
   if (path === "/api/incidents" && method === "GET") {
     const eventId = url.searchParams.get("event_id") || "";
+    if (eventId && !(await canAccessEvent(env, user, eventId))) return json({ error: NOT_ASSIGNED }, 403, request);
     const status = url.searchParams.get("status") || "";
     const clauses = [];
     const params = [];
     if (eventId) { clauses.push("i.event_id = ?"); params.push(eventId); }
     if (status && INCIDENT_STATUSES.includes(status)) { clauses.push("i.status = ?"); params.push(status); }
+    if (staffOnly(user)) {
+      clauses.push("i.event_id IN (SELECT event_id FROM shifts WHERE staff_id = ? AND event_id IS NOT NULL)");
+      params.push(user.id);
+    }
     let sql = `SELECT i.*, e.title AS event_title, e.date AS event_date, u1.name AS reported_by_name, u2.name AS resolved_by_name
                FROM incidents i
                LEFT JOIN events e ON e.id = i.event_id
@@ -1200,6 +1249,8 @@ export async function handleEventMode(request, env, user, url) {
   if (parts[0] === "api" && parts[1] === "attachments" && parts[2] && parts[3] === "file" && method === "GET") {
     const att = await env.DB.prepare("SELECT * FROM attachments WHERE id = ?").bind(parts[2]).first();
     if (!att) return json({ error: "Attachment not found." }, 404, request);
+    if (isPaymentProof(att) && (!user || user.role !== "owner")) return json({ error: "Only the Owner can open payment proofs." }, 403, request);
+    if (!(await canAccessEvent(env, user, att.event_id))) return json({ error: NOT_ASSIGNED }, 403, request);
     const bytes = await readPhotoBlob(env, att);
     if (!bytes) return json({ error: "Photo file not found." }, 404, request);
     const origin = request.headers.get("Origin") || "";

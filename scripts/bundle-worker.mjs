@@ -35,7 +35,9 @@ const pdf = readFileSync(join(root, "src/proof-pdf.js"), "utf8").replace(/^expor
 const p4s = p4sSource.replace(importRe, "").replace(/^export async function handlePhase4Schedule/m, "async function handlePhase4Schedule").replace(/^export async function p4sScheduleFor/m, "async function p4sScheduleFor").replace(/^export async function shiftOverlapError/m, "async function shiftOverlapError").replace(/^export async function p4sReportStaff/m, "async function p4sReportStaff");
 const p4 = p4Source.replace(importRe, "").replace(/^export async function handlePhase4/m, "async function handlePhase4");
 const p4r = readFileSync(join(root, "src/phase4-report.js"), "utf8").replace(/^import \{[\s\S]*?\} from "\.\/[^"]+";\n/gm, "").replace(/^export async function handlePhase4Report/m, "async function handlePhase4Report");
-const out = `${index}\n${ops}\n${em}\n${p2}\n${pdf}\n${p3.replace(pdfLine, "")}\n${p4}\n${p4s}\n${p4r}\n`;
+const access = readFileSync(join(root, "src/event-access.js"), "utf8").replace(/^export /gm, "");
+const stripAccess = (src) => src.replace(/^import \{[^}]*\} from "\.\/event-access\.js";\n/m, "");
+const out = `${index}\n${access}\n${stripAccess(ops)}\n${stripAccess(em)}\n${p2}\n${pdf}\n${p3.replace(pdfLine, "")}\n${p4}\n${p4s}\n${p4r}\n`;
 const dest = join(outDir, "worker.js");
 writeFileSync(dest, out);
 process.stdout.write(`Wrote artifacts/worker.js (${out.length} bytes)\n`);

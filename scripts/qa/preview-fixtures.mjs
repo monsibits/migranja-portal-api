@@ -59,7 +59,22 @@ export async function getPreviewFixtures({ fresh = false, withRunSheet = false }
     const existing = (home.json.events || [])
       .filter((e) => String(e.title || "").startsWith(FIXTURE_PREFIX))
       .sort((a, b) => runOf(b) - runOf(a));
+    const assignStaff = async (eventId) => {
+      const roster = await call(`/api/event-staff?event_id=${encodeURIComponent(eventId)}`, { token });
+      const assigned = new Set((roster.json?.roster || []).map((a) => a.staff_id));
+      for (const [staffId, callTime, endTime] of [
+        ["3f19e8c2-6a54-4b80-9d27-c1e5a0b84731", "14:00", "15:00"],
+        ["5b02d7a9-8e16-4f45-a3c8-9f6d12b4e078", "16:00", "17:00"]
+      ]) {
+        if (assigned.has(staffId)) continue;
+        const made = await call("/api/event-staff", { method: "POST", token, body: { event_id: eventId, staff_id: staffId, role: "SAMPLE regression", call_time: callTime, end_time: endTime } });
+        assert.ok([200, 201, 409].includes(made.status), `Assign fixture staff got ${made.status}: ${made.text}`);
+      }
+    };
     const finish = async (c) => {
+      await assignStaff(c.todayEventId);
+      await assignStaff(c.otherEventId);
+      for (const id of ["evt-em-today", "evt-em-tomorrow"]) await assignStaff(id);
       if (withRunSheet) {
         const gen = await call(`/api/event-mode/events/${c.todayEventId}/run-sheet/from-timeline`, { method: "POST", token, body: {} });
         assert.ok([200, 201].includes(gen.status), `Generate fixture run sheet got ${gen.status}: ${gen.text}`);

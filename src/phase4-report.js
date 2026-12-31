@@ -31,7 +31,7 @@ async function p4rBuild(request, env, user, eventId, operationalOnly = false) {
       FROM checklists c LEFT JOIN users u ON u.id = c.signed_off_by WHERE c.event_id = ? ORDER BY c.created_at, c.id`, eventId),
     p4rRows(env, "SELECT id, type, severity, detail, status, created_at, resolved_at, resolution_notes FROM incidents WHERE event_id = ? ORDER BY created_at, id", eventId),
     p4rRows(env, "SELECT a.id, a.kind, a.name, a.expected_at, a.arrived_at, u.name AS arrived_by FROM event_arrivals a LEFT JOIN users u ON u.id = a.arrived_by WHERE a.event_id = ? ORDER BY a.expected_at, a.created_at", eventId),
-    env.DB.prepare("SELECT COUNT(*) AS n FROM attachments WHERE event_id = ? AND mime LIKE 'image/%'").bind(eventId).first(),
+    env.DB.prepare("SELECT COUNT(*) AS n FROM attachments WHERE event_id = ? AND mime LIKE 'image/%' AND IFNULL(entity, '') != 'payment_proof'").bind(eventId).first(),
     p4rRows(env, "SELECT id, number, status, signed_at FROM contracts WHERE event_id = ? ORDER BY created_at, id", eventId),
     p4rRows(env, "SELECT s.id, s.contract_id, s.signer_name, s.signed_at FROM signatures s JOIN contracts c ON c.id = s.contract_id WHERE c.event_id = ? ORDER BY s.signed_at, s.id", eventId),
     p4sReportStaff(env, eventId)
