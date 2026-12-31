@@ -3,27 +3,38 @@
 31 December 2026 (Asia/Manila). Proposal and preparation only. No live changes, costs, sign-ins or OAuth changes were made. Simon approves the launch.
 
 ## 2. Backups, exports and restore
-- **Proposal:** Cloudflare D1 Time Travel plus a daily SQL export to an encrypted, access-restricted location outside Cloudflare, under the Owner's control. Retain 30 daily backups and 12 monthly backups, subject to Simon's retention decision. Take an additional backup immediately before every release. Limit backup access to the Owner and one named administrator.
+- Cloudflare D1 Time Travel is complemented by the draft daily offsite backup plan below. Take an additional backup immediately before every release.
 - Include every D1 table, especially `attachments`, `attachment_blobs`, `payment_proofs`, `payment_proof_files`, `signatures`, `signature_documents` and `contract_versions`. If Google Drive is enabled later, back up that private Drive separately and record the mapping to attachment IDs.
-- **Restore test:** `python3 scripts/release/restore-test.py`. A local export restored into a separate scratch database: 81 tables, 84/84 synthetic rows, identical content and schema, verified attachment bytes, integrity OK, no foreign-key issues. The scratch database was deleted. Results: `docs/v2-restore-test.json`. This was not a Cloudflare D1 Time Travel restore.
+- **Restore test:** `python3 scripts/release/restore-test.py`. This test used **synthetic local data only**. A local export restored into a separate scratch database: 81 tables, 84/84 synthetic rows, identical content and schema, verified attachment bytes, integrity OK, no foreign-key issues. The scratch database was deleted. Results: `docs/v2-restore-test.json`. This was not a Cloudflare D1 Time Travel restore. It also did not test offsite backups. The saved restore result has 81 tables, while the current migration rehearsal through 0015 ends with 82. Repeat the restore test on the current schema and a full backup before release.
 - Existing Owner report exports use `/api/reports/export`; this is not a full business export. A full export can be taken by the Owner directly from D1 together with external files. Recover individual records by restoring a backup into a separate scratch database, extracting the needed record and its dependencies, and reviewing the result before any approved write.
+
+### DRAFT — daily offsite backup plan (for Simon's approval)
+**Draft only. Nothing has been set up.** Cost is **₱0** unless Simon approves otherwise.
+
+- **Where:** A private, non-shared folder in Simon's existing personal Google Drive, using only its available free storage. Export the full live D1 database and any files stored outside D1, then encrypt the backup before uploading. Record its date, size and checksum. Keep preview backups separate. If free storage runs out, stop and ask Simon.
+- **When and retention:** Every night at 2:00 AM Manila time. Keep 30 daily backups and one monthly backup for each of the previous 12 months. Take an extra backup immediately before every release and keep it for at least 30 days. Never delete the last good backup after a failed run.
+- **Access:** Only Simon, the Owner, and one named administrator approved by Simon, both using two-step verification. No public links. Store the encryption password and a recovery copy separately from Google Drive.
+- **Cost:** ₱0 within existing free Google storage and free Cloudflare limits. Any paid storage, hosting or automation requires Simon's prior approval.
+- **Monitoring:** Simon or the named administrator checks weekly that the daily backups completed.
+- **Restore drill:** Before launch and every quarter afterward, restore an offsite backup into a separate local scratch database, never over live. Compare table counts, financial totals, attachment bytes, integrity and foreign keys. Record the result and securely delete the scratch copy.
+
 - **Needs Simon:** approve backup destination, retention and access; a full self-service Owner export and individual-record recovery interface are not implemented.
 
 ## 3. Migration rehearsal and partial failure
 - Live D1 `migranja-portal`: `43708e46-0ba5-49da-b91c-4da2b41ee1a0`. Read-only history before rehearsal: 0001–0005.
 - Preview D1 `migranja-portal-preview`: `0511bc3e-ed3b-433d-a48f-afb18f34e681`.
-- Rehearsed 0006–0014 in order on local SQLite using a read-only export of the live schema and synthetic sample and non-sample rows. All 9 passed; 46 tables became 81. Existing rows and counts were unchanged, 2 contract versions survived 0011, and foreign-key and integrity checks passed. Columns and foreign keys match a database built from all repository migrations (the fresh local build omits D1's own `d1_migrations` table). Results: `docs/v2-migration-rehearsal.json`.
+- Rehearsed 0006–0015 in order on local SQLite using a read-only export of the live schema and **synthetic local data only** (synthetic sample and non-sample rows). All 10 passed, including 0015 for refund allocation reversals; 46 tables became 82. Existing rows and counts were unchanged, 2 contract versions survived 0011, and foreign-key and integrity checks passed. Columns and foreign keys match a database built from all repository migrations (the fresh local build omits D1's own `d1_migrations` table). Results: `docs/v2-migration-rehearsal.json`.
 - Preview previously listed only 0001–0007. After verifying that all 185 expected schema objects and their columns existed, preview history was updated with 0008–0014 at 12:33 PM Manila. Those timestamps record the reconciliation, not the original application time. No migration was rerun.
-- **During release:** verify the target database name and ID immediately before the backup, before each migration and before deployment. Apply each migration and its history entry atomically; stop at the first failure and keep the maintenance window active. Record which migrations completed. Do not rerun or manually undo 0011–0014 blindly.
+- **During release:** verify the target database name and ID immediately before the backup, before each migration and before deployment. Apply each migration and its history entry atomically; stop at the first failure and keep the maintenance window active. Record which migrations completed. Include 0015 in the same ordered release and check preview and live migration history for 0015 beforehand. Do not rerun or manually undo 0011–0015 blindly.
 - **If a migration fails midway:** inspect `d1_migrations` and the schema. If the failed migration rolled back, fix and rehearse the problem before resuming with the next unapplied migration. If the state is partial or uncertain, restore the pre-release backup or Time Travel bookmark after Simon approves, then verify counts, foreign keys and files. A simulated local mid-migration failure rolled back completely.
-- Before the actual release, repeat the rehearsal with a fresh full backup, because this rehearsal used the live schema with synthetic data.
+- Before the actual release, repeat the rehearsal through 0015 with a fresh full backup, because this rehearsal used the live schema with synthetic local data only.
 
 ## 4. Rollback
 - **Decision owner (proposed):** Simon.
 - Roll back for any privacy/access failure, missing or changed financial records, failed foreign-key checks, inability to sign in, or a failed critical Owner, Admin, Staff or client flow.
 - Use a scheduled maintenance window. Before starting, have every device sync and confirm no pending offline operations, then stop writes. Recheck pending operations before rolling back.
 - Local check against the migrated schema: all 166 static v1 SQL statements extracted from API `main` (`4bd2276`) prepared successfully. Basic event and contract inserts and updates also succeeded. Dynamic SQL and a full v1 application run were not tested. Details: `docs/v2-v1-compatibility.json`.
-- Returning only the v1 code leaves v2 schema and locks in place. Restoring the database loses writes made after the backup, so preserve those writes first and obtain Simon's approval. Bump the portal cache after a rollback so devices load the restored site.
+- Returning only the v1 code leaves v2 schema, including the refund allocation changes in 0015, and locks in place. Restoring the database loses writes made after the backup, so preserve those writes first and obtain Simon's approval. Bump the portal cache after a rollback so devices load the restored site.
 - **Needs Simon:** approve the maintenance window and serve as rollback decision owner.
 
 ## 5. P2-2

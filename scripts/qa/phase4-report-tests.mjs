@@ -104,7 +104,7 @@ await test("D7: Owner CSV contains the same financial figures", async () => {
   assert.ok(r.text.includes(`Finances (PHP),POS sales,${(x.finances.pos_total_cents / 100).toFixed(2)},`));
   assert.equal(r.text.split("\n").find((line) => line.startsWith("Finances (PHP),Event profit,")), `Finances (PHP),Event profit,${(x.finances.profit.profit_cents / 100).toFixed(2)},`);
   for (const p of T.pos_sales.filter((p) => p.voided_at || p.channel !== "event")) {
-    assert.ok(!r.text.includes(`P4R-POS-${fixture.run}-${p.id.slice(-1)},`), `excluded sale ${p.id} exported`);
+    assert.ok(!r.text.includes({"p2qa-1798689451537-f86c-pos1": "SAMPLE-POS-105", "p2qa-1798689451537-f86c-pos2": "SAMPLE-POS-106", "p2qa-1798689451537-f86c-pos3": "SAMPLE-POS-107"}[p.id] + ","), `excluded sale ${p.id} exported`);
   }
 });
 

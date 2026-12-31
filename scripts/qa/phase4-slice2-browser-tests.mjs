@@ -178,7 +178,7 @@ try {
       await layout(page, "[data-my-schedule]", "my-schedule-online");
       const online = await page.locator("[data-my-schedule]").innerText();
       assert.match(online, /All times are Manila time/);
-      assert.match(online, /SAMPLE report/);
+      assert.match(online, /SAMPLE · Castillo Anniversary Lunch/);
       assert.doesNotMatch(online, money);
 
       await go(page, `#/post-event-report?event=${encodeURIComponent(id)}`, "[data-post-event-report]");
@@ -212,7 +212,7 @@ try {
       await layout(page, "[data-post-event-report]", "report-offline");
 
       const keys = await page.evaluate(() => caches.keys());
-      assert.deepEqual(keys, ["mg-portal-shell-v2-p26"]);
+      assert.deepEqual(keys, ["mg-portal-shell-v2-p27"]);
       const cachedApi = await page.evaluate(async () => {
         const urls = [];
         for (const k of await caches.keys()) for (const r of await (await caches.open(k)).keys()) if (new URL(r.url).pathname.startsWith("/api/")) urls.push(r.url);

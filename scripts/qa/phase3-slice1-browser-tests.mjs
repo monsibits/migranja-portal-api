@@ -123,7 +123,11 @@ try {
         }));
         assert(!layout.overflow, "horizontal overflow");
         assert(layout.styled, "client stylesheet not applied");
-        assert(!layout.stored.includes(initial.token), "token stored in browser storage");
+        assert(!JSON.stringify(await page.evaluate(() => ({ ...localStorage }))).includes(initial.token), "token stored in local storage");
+        assert(await page.evaluate((token) => sessionStorage.getItem("mg_client_link") === token, initial.token), "token missing from tab storage");
+        await page.reload({ waitUntil: "domcontentloaded" });
+        await page.waitForFunction((name) => document.querySelector("#client-main")?.textContent.includes(name), "Hello, " + run + " Browser Client!", { timeout: 20000 });
+        assert(page.url() === ORIGIN + "/client/", "token returned to the address bar after refresh");
         const leaked = requests.filter((r) => r.url.includes(initial.token) || (r.post.includes(initial.token) && !(r.method === "POST" && r.url === `${API}/api/client/view`)));
         assert(leaked.length === 0, "token sent outside the view POST body");
         await page.screenshot({ path: `/workspace/migranja-v2/phase3/${file}.png`, fullPage: true });
