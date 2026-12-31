@@ -192,6 +192,54 @@ for(const r of rows('contracts')){
 }
 for(const r of rows('inventory_items'))if(r.is_sample===1&&legacy.test(r.name||''))add('inventory_items',r);
 
+// Kiya Phase 4 slice 1 run p2qa-1798651045358-b5a4. Only the ids recorded in her state.json,
+// and only when the row still carries that run or the "SAMPLE Kiya P4 b5a4" name.
+// The regression walkaround is included only by its recorded id, on the shared seed event.
+const kiyaP4Run='p2qa-1798651045358-b5a4';
+const kiyaP4Ids={
+ leads:['de163772-0a5d-42b2-b2ac-dcbe9bbee375','a548d5ca-8f00-4540-8f1c-1955861c7ee2'],
+ events:['a6630c55-8263-468e-8870-99d7c83a0255'],
+ contracts:['fb37b720-7595-498f-8f62-fc69368a2163','f40a814b-fd1d-4229-aedb-2585d8a41c68'],
+ payments:['0852264c-f867-42f5-9dbf-27a6c4bbc4da','39f3a5be-a8c8-4e73-b9a5-5772527ab0d0','a8e756d4-3426-4077-901d-527c8513f95e','2ef0a056-6126-4bde-85d9-c6be187178f1','483da27f-2974-42b1-a253-eb891e2ec834'],
+ incidents:['58a1edaf-2ee4-4bc5-ae7e-69796ba953bf'],
+ checklists:['7f8752e8-b0e1-4a4b-8ed4-20c3f700497a','24cede1e-4f99-4ce4-9710-dd97c21049a9','9b16fc6b-300e-4392-81d6-b23aa0f80ac1','c2ea0f5d-ebdf-402f-ad3b-60722182e064'],
+ inventory_items:['93916147-7c29-484c-9682-4738899e04b6'],
+ pos_sales:['43eb42e7-40fa-451c-b8f3-4715cd99a012'],
+ pos_shifts:['c72a95ac-8369-43fc-94f1-4f3f9218bab4'],
+ client_links:['43b96381-4787-482d-8862-4814702ff0fa'],
+ payment_schedule:['efc31391-4acb-4adf-bc51-9f81df1fcaed','08610b2c-cad4-4281-a96d-0906fab43baa']
+};
+const kiyaP4On=known.removeKiyaP4Run===kiyaP4Run;
+const kiyaP4Rows=new Set();
+const kiyaP4Mark=(t,r)=>{add(t,r);kiyaP4Rows.add(t+':'+r.__rid);};
+if(kiyaP4On){
+ const named=r=>/SAMPLE Kiya P4 b5a4/.test(JSON.stringify(r))||r.test_run===kiyaP4Run||r.notes===kiyaP4Run;
+ for(const [t,list] of Object.entries(kiyaP4Ids)){
+  for(const r of rows(t)){
+   if(!list.includes(r.id))continue;
+   const regression=t==='checklists'&&r.id==='c2ea0f5d-ebdf-402f-ad3b-60722182e064'&&r.event_id==='evt-em-today';
+   const eventOk=t!=='events'||(r.is_sample===0&&r.title==='SAMPLE Kiya P4 b5a4'&&r.client==='SAMPLE Kiya P4 b5a4');
+   const sampleOk=t==='events'||r.is_sample===1;
+   const scheduleOk=t==='payment_schedule'&&r.is_sample===1&&kiyaP4Ids.contracts.includes(r.contract_id);
+   if(regression||scheduleOk||(eventOk&&sampleOk&&(named(r)||t==='client_links'&&r.test_run===kiyaP4Run)))kiyaP4Mark(t,r);
+   else uncertain.push({table:t,id:r.id,reason:'Kiya Phase 4 markers did not all match'});
+  }
+ }
+ const kid=(t)=>new Set(rows(t).filter(r=>kiyaP4Rows.has(t+':'+r.__rid)).map(r=>ident(t,r)));
+ const KE=kid('events'),KC=kid('contracts'),KL=kid('checklists'),KI=kid('inventory_items'),KS=kid('pos_sales'),KH=kid('pos_shifts'),KP=kid('payments'),KSC=kid('payment_schedule');
+ for(const r of rows('checklist_items'))if(KL.has(r.checklist_id)&&r.is_sample===1)kiyaP4Mark('checklist_items',r);
+ for(const r of rows('contract_versions'))if(KC.has(r.contract_id)&&r.is_sample===1)kiyaP4Mark('contract_versions',r);
+ for(const r of rows('contract_cancellations'))if(KC.has(r.contract_id)&&r.is_sample===1)kiyaP4Mark('contract_cancellations',r);
+ for(const r of rows('phase2_schedule'))if(KSC.has(r.id)&&r.is_sample===1&&r.test_run===kiyaP4Run)kiyaP4Mark('phase2_schedule',r);
+ for(const r of rows('inventory_moves'))if(KI.has(r.item_id)&&r.is_sample===1)kiyaP4Mark('inventory_moves',r);
+ for(const t of ['pos_sale_lines','pos_payments'])for(const r of rows(t))if(KS.has(r.sale_id)&&r.is_sample===1&&r.test_run===kiyaP4Run)kiyaP4Mark(t,r);
+ for(const r of rows('pos_ledger'))if(r.is_sample===1&&r.test_run===kiyaP4Run&&((r.source_type==='pos_sale'&&KS.has(r.source_id))||KH.has(r.shift_id)))kiyaP4Mark('pos_ledger',r);
+ for(const r of rows('phase2_idempotency'))if(r.is_sample===1&&r.test_run===kiyaP4Run)kiyaP4Mark('phase2_idempotency',r);
+ for(const r of rows('sync_ops'))if(r.is_sample===1&&(KL.has(r.entity_id)||KE.has(r.entity_id)))kiyaP4Mark('sync_ops',r);
+ for(const r of rows('event_details'))if(KE.has(r.event_id))kiyaP4Mark('event_details',r);
+ for(const r of rows('phase2_allocations'))if((KSC.has(r.schedule_id)||KP.has(r.payment_id))&&r.is_sample===1)kiyaP4Mark('phase2_allocations',r);
+}
+
 // Directly seeded Phase 4 sample rows: recorded ids, sample flag and run marker must agree.
 for(const [t,list] of Object.entries(known.phase4||{})){
  if(!['events','leads','contracts','payments','payment_schedule','phase2_schedule','pos_shifts','pos_sales','incidents','checklists','inventory_items','attendance'].includes(t))throw new Error('Unexpected Phase 4 cleanup table '+t);
@@ -437,6 +485,8 @@ function references(t,r){
 }
 const isProtected=(t,r)=>{
  // The owner explicitly requested full removal of only the approved QA runs.
+ if(kiyaP4Rows.has(t+':'+r.__rid)&&!/QA-RACE|QA-ROLE|QA bad time|QA2/i.test(JSON.stringify(r))&&
+   !(t==='checklists'&&['hk-reyes-pre','hk-reyes-post','hk-bau-pre','hk-men-pre'].includes(r.id)))return false;
  if(isKiya(t,r)&&!/QA-RACE|QA-ROLE|QA bad time|QA2/i.test(JSON.stringify(r))&&
    !(t==='checklists'&&['hk-reyes-pre','hk-reyes-post','hk-bau-pre','hk-men-pre'].includes(r.id))&&
    !['hk-reyes-pre','hk-reyes-post','hk-bau-pre','hk-men-pre'].includes(r.checklist_id)&&
