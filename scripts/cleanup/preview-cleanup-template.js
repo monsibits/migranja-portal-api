@@ -519,6 +519,43 @@ const isProtected=(t,r)=>{
  if(t==='pos_sales'&&r.is_sample===1&&(marker.test(r.test_run||'')||browser.test(r.device_id||'')))return false;
  return (t==='checklists'&&seeds.includes(r.id))||seeds.includes(r.checklist_id)||['evt-em-today','evt-em-tomorrow'].includes(r.event_id);
 };
+// Owner-approved removal of Kiya's Phase 4 slice 2 run, limited to its recorded ids.
+if(known.kiyaP4s2){
+ const state=known.kiyaP4s2;
+ const tag='SAMPLE Kiya P4s2 b49b',run='p2qa-1798687791606-b49b';
+ if(state.run!==run)throw new Error('Unexpected Kiya slice 2 run');
+ const K=state.records||{};
+ const allowed=new Set(['events','shifts','leave_requests','inventory_items','payments']);
+ const picked=new Set();
+ const mark=(t,r)=>{add(t,r);kiyaP4Rows.add(t+':'+r.__rid);};
+ for(const [t,list] of Object.entries(K)){
+  if(!allowed.has(t))throw new Error('Unexpected Kiya slice 2 table '+t);
+  for(const r of rows(t)){
+   if(!list.includes(r.id))continue;
+   let ok=false;
+   if(t==='events')ok=r.is_sample===1&&String(r.title||'').startsWith(tag)&&String(r.client||'').startsWith(tag);
+   if(t==='shifts'){
+    const linked=(K.events||[]).includes(r.event_id)&&rows('events').some(e=>e.id===r.event_id&&picked.has('events:'+e.id));
+    const seed=['evt-em-today','evt-em-tomorrow'].includes(r.event_id)&&r.role==='QA'&&Date.parse(r.created_at||'')>=1798687791606;
+    const legacyShift=r.id==='9d34d378-9488-4d2d-9483-4906e8e739ac'&&!r.event_id&&r.role==='old adjacent'&&
+      r.staff_id==='3f19e8c2-6a54-4b80-9d27-c1e5a0b84731'&&r.date==='2027-03-21'&&r.start==='16:30'&&r.end==='17:00'&&r.created_at==='2026-12-31T03:31:26.410Z';
+    ok=(r.is_sample===1&&(linked||seed))||legacyShift;
+   }
+   if(t==='leave_requests')ok=r.is_sample===1&&String(r.reason||'').includes(run);
+   if(t==='inventory_items')ok=r.is_sample===1&&String(r.name||'').startsWith(tag)&&r.notes===run;
+   if(t==='payments')ok=r.is_sample===1&&r.client_name===tag&&picked.has('events:'+r.event_id);
+   if(ok){mark(t,r);picked.add(t+':'+r.id);}
+   else uncertain.push({table:t,id:r.id,reason:'Kiya slice 2 markers did not all match'});
+  }
+ }
+ const has=(t,id)=>picked.has(t+':'+id);
+ for(const r of rows('inventory_moves'))if(has('inventory_items',r.item_id)&&r.is_sample===1)mark('inventory_moves',r);
+ for(const r of rows('post_event_feedback'))if(has('events',r.event_id)&&r.is_sample===1)mark('post_event_feedback',r);
+ for(const r of rows('event_details'))if(has('events',r.event_id))mark('event_details',r);
+ for(const r of rows('pos_ledger'))if(r.source_type==='event_payment'&&has('payments',r.source_id)&&r.is_sample===1)mark('pos_ledger',r);
+ for(const r of rows('phase2_idempotency'))if(r.is_sample===1&&typeof r.result_id==='string'&&r.result_id.split('|').some(id=>[...picked].some(p=>p.endsWith(':'+id))))mark('phase2_idempotency',r);
+}
+
 const retained=[];
 for(const t of Object.keys(selected))for(const r of sel(t))if(isProtected(t,r)){
  selected[t].delete(r.__rid);
