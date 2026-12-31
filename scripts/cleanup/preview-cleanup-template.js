@@ -398,7 +398,7 @@ if(kiyaRuns.size){
  }
  const KS=new Set();
  for(const r of rows('payment_schedule'))if(KC.has(r.contract_id)||KE.has(r.event_id)){KS.add(r.id);take('payment_schedule',r);}
- for(const t of ['phase2_schedule','phase2_payment_meta','phase2_allocations'])for(const r of rows(t))
+ for(const t of ['phase2_schedule','phase2_payment_meta','phase2_allocations','payment_refund_allocations'])for(const r of rows(t))
   if(KS.has(t==='phase2_schedule'?r.id:r.schedule_id)||(t==='phase2_allocations'&&KP.has(r.payment_id)))take(t,r);
  for(const r of rows('pos_ledger'))if(r.source_type==='event_payment'&&KP.has(r.source_id))take('pos_ledger',r);
 
@@ -470,7 +470,7 @@ for(const r of rows('contract_cancellations'))if(ids('contracts').has(r.contract
  }else uncertain.push({table:'contract_cancellations',id:r.contract_id,reason:'cancellation belongs to another run or is not sample data'});
 }
 for(const r of rows('payment_schedule'))if(ids('contracts').has(r.contract_id))add('payment_schedule',r);
-for(const t of ['phase2_schedule','phase2_payment_meta','phase2_allocations'])for(const r of rows(t))
+for(const t of ['phase2_schedule','phase2_payment_meta','phase2_allocations','payment_refund_allocations'])for(const r of rows(t))
  if(ids('payment_schedule').has(t==='phase2_schedule'?r.id:r.schedule_id)&&r.is_sample===1&&(!r.test_run||allowedRuns.has(r.test_run)))add(t,r);
 // Relationships used to avoid leaving retained records pointing at deleted parents.
 const logical={
@@ -489,7 +489,7 @@ function references(t,r){
  if(t==='pos_catalog_versions')put('pos_items',r.item_id);
  if(t==='pos_ledger')put(r.source_type==='pos_sale'?'pos_sales':r.source_type==='event_payment'?'payments':null,r.source_id);
  if(t==='phase2_schedule')put('payment_schedule',r.id);
- if(['phase2_allocations','phase2_payment_meta'].includes(t))put('payment_schedule',r.schedule_id);
+ if(['phase2_allocations','payment_refund_allocations','phase2_payment_meta'].includes(t))put('payment_schedule',r.schedule_id);
  if(t==='stock_count_lines')put('stock_counts',r.count_id);
  if(t==='attachments')put(entityTables[r.entity],r.entity_id);
  if(['signatures','payment_proofs'].includes(t))put('client_links',r.link_id);
@@ -566,7 +566,7 @@ retained.push(...preserveWholePosData(data,selected,references,never));
 assertWholePosData(data,selected);
 
 // Order children before parents.
-const order=['post_event_feedback','leave_requests','shifts','attendance','contract_cancellations','payment_proof_files','signature_documents','payment_proofs','signatures','contract_versions','lead_followups','leads','client_links','phase2_idempotency','phase2_allocations','phase2_payment_meta','phase2_schedule','pos_ledger','pos_void_requests','pos_reviews','pos_payments','pos_sale_lines','pos_sales','pos_shifts','stock_count_lines','stock_counts','inventory_moves','pos_catalog_versions','pos_items','inventory_items','phase2_assertions','attachment_blobs','attachments','sync_ops','checklist_items','checklists','run_sheet_steps','incidents','event_arrivals','event_details','expenses','payment_schedule','payments','contracts','quote_lines','events','quotes','hk_template_items','hk_templates'];
+const order=['payment_refund_allocations','post_event_feedback','leave_requests','shifts','attendance','contract_cancellations','payment_proof_files','signature_documents','payment_proofs','signatures','contract_versions','lead_followups','leads','client_links','phase2_idempotency','phase2_allocations','phase2_payment_meta','phase2_schedule','pos_ledger','pos_void_requests','pos_reviews','pos_payments','pos_sale_lines','pos_sales','pos_shifts','stock_count_lines','stock_counts','inventory_moves','pos_catalog_versions','pos_items','inventory_items','phase2_assertions','attachment_blobs','attachments','sync_ops','checklist_items','checklists','run_sheet_steps','incidents','event_arrivals','event_details','expenses','payment_schedule','payments','contracts','quote_lines','events','quotes','hk_template_items','hk_templates'];
 for(const t of Object.keys(selected))if(selected[t].size&&!order.includes(t))throw new Error('No deletion order for '+t);
 
 const manifest=Object.fromEntries(order.filter(t=>selected[t]?.size).map(t=>[t,sel(t).map(r=>ident(t,r)).sort()]));

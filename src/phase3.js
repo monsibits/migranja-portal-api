@@ -224,7 +224,7 @@ async function paymentsFor(env, contract, quote) {
     `SELECT COALESCE(SUM(CASE WHEN kind = 'refund' THEN -COALESCE(amount_cents, amount * 100) ELSE COALESCE(amount_cents, amount * 100) END), 0) AS paid
      FROM payments WHERE voided_at IS NULL AND (${clauses.join(" OR ")})`
   ).bind(...args).first();
-  return Number(row && row.paid) || 0;
+  return Math.max(0, Number(row && row.paid) || 0);
 }
 
 async function scheduleFor(env, contract, quote) {

@@ -1481,7 +1481,7 @@ async function p2ReconciliationReport(c) {
   // Check event payment allocations do not exceed schedule paid_cents
   const allocDiff = await c.one(
     `SELECT COALESCE(SUM(ABS(x.paid_cents - COALESCE((
-       SELECT SUM(a.amount_cents) FROM phase2_allocations a JOIN payments p ON p.id=a.payment_id
+       SELECT SUM(a.amount_cents) FROM ${c.env.PREVIEW_MODE === "1" ? "v_effective_payment_allocations" : "phase2_allocations"} a JOIN payments p ON p.id=a.payment_id
        WHERE a.schedule_id=x.id AND p.voided_at IS NULL),0))),0) AS diff
      FROM phase2_schedule x WHERE ${c.filter("x")}`);
 

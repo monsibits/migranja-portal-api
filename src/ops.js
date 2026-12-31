@@ -1327,12 +1327,19 @@ async function listPayments(env, request, user) {
 }
 
 
+function paymentPesos(cents) {
+  return "₱" + (Number(cents || 0) / 100).toLocaleString("en-PH", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
 // Allocate a newly recorded payment in the same step. Existing payments are not changed.
 async function planPaymentAllocation(env, body, kind, amountCents) {
-  if (kind === "refund") return { allocations: [], unallocated_cents: 0, warning: null };
+  const enhanced = env.PREVIEW_MODE === "1";
+  const effective = enhanced ? "v_effective_payment_allocations" : "phase2_allocations";
+  if (kind === "refund" && !enhanced) return { allocations: [], unallocated_cents: 0, warning: null };
   const chosen = body.schedule_id ? String(body.schedule_id).trim() : "";
   let contractId = body.contract_id || null;
   let eventId = body.event_id || null;
+  let quoteId = body.quote_id || null;
   if (!contractId && body.quote_id) {
     const ct = await env.DB.prepare("SELECT id, event_id FROM contracts WHERE quote_id = ? ORDER BY created_at DESC LIMIT 1").bind(body.quote_id).first();
     if (ct) { contractId = ct.id; if (!eventId) eventId = ct.event_id || null; }
@@ -1344,35 +1351,126 @@ async function planPaymentAllocation(env, body, kind, amountCents) {
   const rows = (await env.DB.prepare(
     `SELECT s.id, s.event_id, s.contract_id, s.due_date,
             COALESCE(s.amount_cents, CAST(ROUND(s.amount * 100) AS INTEGER)) AS amount_cents,
-            COALESCE((SELECT SUM(a.amount_cents) FROM phase2_allocations a JOIN payments p ON p.id = a.payment_id
+            COALESCE((SELECT SUM(a.amount_cents) FROM ${effective} a JOIN payments p ON p.id = a.payment_id
                       WHERE a.schedule_id = s.id AND p.voided_at IS NULL), 0) AS paid_cents
      FROM payment_schedule s
      WHERE (? IS NOT NULL AND s.contract_id = ?) OR (? IS NOT NULL AND s.event_id = ?)
      ORDER BY CASE WHEN s.due_date IS NULL OR s.due_date = '' THEN 1 ELSE 0 END, s.due_date ASC, s.created_at ASC`
   ).bind(contractId, contractId, eventId, eventId).all()).results || [];
   const open = rows.map((r) => ({ ...r, remaining: Math.max(0, Number(r.amount_cents || 0) - Number(r.paid_cents || 0)) })).filter((r) => r.remaining > 0);
-  if (chosen) {
-    const target = rows.find((r) => r.id === chosen);
-    if (!target) return { error: "That installment was not found.", status: 404 };
-    const remaining = Math.max(0, Number(target.amount_cents || 0) - Number(target.paid_cents || 0));
-    const take = Math.min(amountCents, remaining);
-    const allocations = take > 0 ? [{ schedule_id: target.id, amount_cents: take }] : [];
-    const left = amountCents - take;
-    return { allocations, unallocated_cents: left, warning: left > 0 ? "This payment was not fully allocated to the chosen installment." : null };
+
+  let guard = null;
+  if (enhanced && (eventId || contractId || quoteId || kind === "refund")) {
+    const clauses = [], args = [];
+    const add = (sql, ...values) => { clauses.push(sql); args.push(...values); };
+    if (eventId) {
+      add("p.event_id = ?", eventId);
+      add("p.contract_id IN (SELECT id FROM contracts WHERE event_id = ?)", eventId);
+    }
+    if (contractId) {
+      add("p.contract_id = ?", contractId);
+      const ct = await env.DB.prepare("SELECT quote_id FROM contracts WHERE id = ?").bind(contractId).first();
+      if (!quoteId && ct && ct.quote_id) quoteId = ct.quote_id;
+    }
+    if (quoteId) add("(p.quote_id = ? AND (p.contract_id IS NULL OR p.contract_id = ?))", quoteId, contractId);
+    const where = clauses.length ? clauses.join(" OR ") : "0=1";
+    const netSql = `SELECT COALESCE(SUM(CASE WHEN p.kind='refund' THEN -COALESCE(p.amount_cents,CAST(ROUND(p.amount*100) AS INTEGER)) ELSE COALESCE(p.amount_cents,CAST(ROUND(p.amount*100) AS INTEGER)) END),0) FROM payments p WHERE p.voided_at IS NULL AND (${where})`;
+    const netRow = await env.DB.prepare(`SELECT (${netSql}) AS net`).bind(...args).first();
+    const net = Number(netRow && netRow.net || 0);
+
+    if (kind === "refund") {
+      const available = Math.max(0, net);
+      if (amountCents > available) {
+        return { error: `This refund of ${paymentPesos(amountCents)} is more than the net amount received. You can refund up to ${paymentPesos(available)}.`, status: 400 };
+      }
+      // Refund any money that was never allocated to an installment first.
+      const allocated = rows.reduce((sum, r) => sum + Math.max(0, Number(r.paid_cents || 0)), 0);
+      let left = Math.max(0, amountCents - Math.max(0, available - allocated));
+      const reversals = [];
+      for (const row of [...rows].reverse()) {
+        if (left <= 0) break;
+        const take = Math.min(left, Math.max(0, Number(row.paid_cents || 0)));
+        if (take > 0) {
+          reversals.push({ schedule_id: row.id, amount_cents: take });
+          left -= take;
+        }
+      }
+      guard = [
+        { code: "refund_exceeds", sql: `(${netSql}) < ?`, args: [...args, amountCents] },
+        { code: "payment_stale", sql: `(${netSql}) != ?`, args: [...args, net] }
+      ];
+      return { allocations: [], reversals, unallocated_cents: 0, warning: null, guard };
+    }
+
+    if (rows.length) {
+      const scheduleTotal = rows.reduce((sum, r) => sum + Number(r.amount_cents || 0), 0);
+      const remainingBalance = Math.max(0, scheduleTotal - net);
+      const refundNote = amountCents > remainingBalance;
+      // Match the database limit, which applies to modern payment schedules.
+      let limited = false;
+      if (refundNote) {
+        const tracked = await env.DB.prepare(
+          `SELECT COUNT(*) AS n FROM payment_schedule s JOIN phase2_schedule x ON x.id=s.id
+           WHERE (? IS NOT NULL AND s.contract_id=?) OR (? IS NOT NULL AND s.event_id=?)`
+        ).bind(body.contract_id || null, body.contract_id || null, body.event_id || null, body.event_id || null).first();
+        limited = Number(tracked && tracked.n || 0) > 0;
+      }
+      if (limited) {
+        return {
+          error: remainingBalance === 0
+            ? "This contract is already fully paid. No additional payment was recorded."
+            : `This payment of ${paymentPesos(amountCents)} exceeds the remaining contract balance of ${paymentPesos(remainingBalance)}. No payment was recorded.`,
+          status: 400
+        };
+      }
+      guard = [{ code: "payment_stale", sql: `(${netSql}) != ?`, args: [...args, net] }];
+    }
   }
-  if (!open.length) {
+
+  let ordered = open;
+  if (chosen) {
+    const index = rows.findIndex((r) => r.id === chosen);
+    if (index < 0) return { error: "That installment was not found.", status: 404 };
+    const target = rows[index];
+    if (!enhanced) {
+      const remaining = Math.max(0, Number(target.amount_cents || 0) - Number(target.paid_cents || 0));
+      const take = Math.min(amountCents, remaining);
+      const allocations = take > 0 ? [{ schedule_id: target.id, amount_cents: take }] : [];
+      const left = amountCents - take;
+      return { allocations, unallocated_cents: left, warning: left > 0 ? "This payment was not fully allocated to the chosen installment." : null };
+    }
+    // Start with the chosen installment, continue to later ones, then use any earlier open ones.
+    const priority = [...rows.slice(index), ...rows.slice(0, index)];
+    const byId = new Map(open.map((r) => [r.id, r]));
+    ordered = priority.map((r) => byId.get(r.id)).filter(Boolean);
+  }
+  if (!ordered.length) {
     const linked = Boolean(contractId || eventId);
-    return { allocations: [], unallocated_cents: linked ? amountCents : 0, warning: linked ? "This payment is not allocated to an installment." : null };
+    return { allocations: [], unallocated_cents: linked ? amountCents : 0, warning: linked ? "This payment is not allocated to an installment." : null, guard };
   }
   const allocations = [];
   let left = amountCents;
-  for (const row of open) {
+  for (const row of ordered) {
     if (left <= 0) break;
     const take = Math.min(left, row.remaining);
     allocations.push({ schedule_id: row.id, amount_cents: take });
     left -= take;
   }
-  return { allocations, unallocated_cents: left, warning: left > 0 ? "Part of this payment is not allocated to an installment." : null };
+  return { allocations, unallocated_cents: left, warning: left > 0 ? "Part of this payment is not allocated to an installment." : null, guard };
+}
+
+function paymentWriteError(err, request) {
+  const message = String(err && (err.message || err) || "");
+  if (message.includes("phase2:overpayment")) {
+    return json({ error: "This payment exceeds the remaining contract balance. Check the balance and enter a smaller amount. No payment was recorded." }, 400, request);
+  }
+  if (message.includes("payment:refund_exceeds")) {
+    return json({ error: "This refund is more than the net amount received. No refund was recorded." }, 400, request);
+  }
+  if (message.includes("payment:stale")) {
+    return json({ error: "The payment balance changed while saving. Please check the balance and try again." }, 409, request);
+  }
+  return null;
 }
 
 async function createPayment(request, env, user) {
@@ -1407,10 +1505,19 @@ async function createPayment(request, env, user) {
         "INSERT INTO phase2_allocations (id, payment_id, schedule_id, amount_cents, is_sample, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)"
       ).bind(allocId, id, a.schedule_id, a.amount_cents, sample, isoNow(), user.id));
     }
-    await env.DB.batch(statements);
+    for (const r of plan.reversals || []) {
+      statements.push(env.DB.prepare(
+        "INSERT INTO payment_refund_allocations (id, payment_id, schedule_id, amount_cents, is_sample, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)"
+      ).bind(randomId(), id, r.schedule_id, r.amount_cents, sample, isoNow(), user.id));
+    }
+    const guards = (plan.guard || []).map((g) => env.DB.prepare(
+      `INSERT INTO phase2_assertions(id,code,is_sample,created_at) SELECT ?,?,?,? WHERE ${g.sql}`
+    ).bind(randomId(), g.code, sample, isoNow(), ...g.args));
+    await env.DB.batch([...guards, ...statements]);
     return json({
       payment: await env.DB.prepare("SELECT * FROM payments WHERE id = ?").bind(id).first(),
       allocations: plan.allocations,
+      ...(plan.reversals ? { refund_allocations: plan.reversals } : {}),
       unallocated_cents: plan.unallocated_cents,
       warning: plan.warning
     }, 201, request);
@@ -1420,10 +1527,18 @@ async function createPayment(request, env, user) {
       return await writePayment(assigned);
     } catch (err) {
       if (isUniqueConstraintError(err)) return json({ error: "That document number is already in use. Please try again." }, 409, request);
+      const handled = paymentWriteError(err, request);
+      if (handled) return handled;
       throw err;
     }
   }
-  return runWithSerialRetry(env, "payments", sample, request, writePayment);
+  try {
+    return await runWithSerialRetry(env, "payments", sample, request, writePayment);
+  } catch (err) {
+    const handled = paymentWriteError(err, request);
+    if (handled) return handled;
+    throw err;
+  }
 }
 
 async function voidPayment(id, request, env, user) {
