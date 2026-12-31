@@ -206,7 +206,7 @@ async function bumpViewLimit(env, request, body) {
 // Reads the link fresh on every request, so a revocation takes effect on the next view.
 async function loadActiveLink(env, tokenHash) {
   const row = await env.DB.prepare(
-    "SELECT id, quote_id, contract_id, expires_at, revoked_at FROM client_links WHERE token_hash = ?"
+    "SELECT id, quote_id, contract_id, expires_at, revoked_at, is_sample FROM client_links WHERE token_hash = ?"
   ).bind(tokenHash).first();
   if (!row) return null;
   if (linkState(row, isoNow()) !== "active") return null;
@@ -610,6 +610,18 @@ async function slice2ClientState(env, link) {
   return { signing, proofs: await proofsFor(env, link, contract), proof_limits: { max_bytes: PROOF_MAX_BYTES, types: ["image/jpeg", "image/png", "application/pdf"] } };
 }
 
+// Client submissions inherit the trusted environment and the document behind the client link.
+// A public client cannot choose this flag in the request body.
+async function clientRecordSample(env, link, contract) {
+  if (previewOnly(env)) return 1;
+  const quoteId = link.quote_id || (contract && contract.quote_id) || null;
+  const quote = quoteId ? await env.DB.prepare("SELECT is_sample FROM quotes WHERE id = ?").bind(quoteId).first() : null;
+  const event = contract && contract.event_id
+    ? await env.DB.prepare("SELECT is_sample FROM events WHERE id = ?").bind(contract.event_id).first()
+    : null;
+  return [link, contract, quote, event].some((row) => row && Number(row.is_sample) === 1) ? 1 : 0;
+}
+
 async function clientProofUpload(env, request, link, body) {
   const b64 = typeof body.file_base64 === "string" ? body.file_base64.replace(/^data:[^,]*,/, "") : "";
   if (!b64 || !/^[A-Za-z0-9+/=\s]+$/.test(b64)) return json({ error: "Please choose a JPG, PNG or PDF file." }, 400, request);
@@ -635,24 +647,25 @@ async function clientProofUpload(env, request, link, body) {
   const filename = typeof body.filename === "string" ? body.filename.replace(/[^\w.\- ]/g, "").slice(0, 120) : null;
   const marker = readTestRun(env, body.test_run);
   if (marker.error) return json({ error: "Invalid test marker." }, 400, request);
+  const isSample = await clientRecordSample(env, link, contract);
   const proofId = randomId();
   const attachmentId = randomId();
   const now = isoNow();
   const statements = [
     env.DB.prepare(
       `INSERT INTO attachments (id, entity, entity_id, event_id, storage_backend, filename, mime, bytes, uploaded_by, created_at, is_sample)
-       VALUES (?, 'payment_proof', ?, ?, 'd1_preview', ?, ?, ?, NULL, ?, 1)`
-    ).bind(attachmentId, proofId, contract ? contract.event_id || null : null, filename, mime, bytes.length, now),
-    env.DB.prepare("INSERT INTO attachment_blobs (attachment_id, data_base64, is_sample, created_at) VALUES (?, ?, 1, ?)").bind(attachmentId, bytesToB64(bytes), now),
+       VALUES (?, 'payment_proof', ?, ?, ?, ?, ?, ?, NULL, ?, ?)`
+    ).bind(attachmentId, proofId, contract ? contract.event_id || null : null, previewOnly(env) ? "d1_preview" : "d1", filename, mime, bytes.length, now, isSample),
+    env.DB.prepare("INSERT INTO attachment_blobs (attachment_id, data_base64, is_sample, created_at) VALUES (?, ?, ?, ?)").bind(attachmentId, bytesToB64(bytes), isSample, now),
     env.DB.prepare(
       `INSERT INTO payment_proofs (id, link_id, contract_id, quote_id, attachment_id, status, is_sample, created_at, created_by, test_run)
-       VALUES (?, ?, ?, ?, ?, 'pending', 1, ?, NULL, ?)`
-    ).bind(proofId, link.id, contract ? contract.id : null, link.quote_id || (contract && contract.quote_id) || null, attachmentId, now, marker.run),
-    env.DB.prepare("INSERT INTO payment_proof_files (proof_id, mime, bytes, filename, note, is_sample, created_at, test_run) VALUES (?, ?, ?, ?, ?, 1, ?, ?)")
-      .bind(proofId, mime, bytes.length, filename, note, now, marker.run)
+       VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, NULL, ?)`
+    ).bind(proofId, link.id, contract ? contract.id : null, link.quote_id || (contract && contract.quote_id) || null, attachmentId, isSample, now, marker.run),
+    env.DB.prepare("INSERT INTO payment_proof_files (proof_id, mime, bytes, filename, note, is_sample, created_at, test_run) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      .bind(proofId, mime, bytes.length, filename, note, isSample, now, marker.run)
   ];
   if (pdfMetadata === "truncated-only") {
-    statements.push(auditStmt(env, null, "payment_proof.pdf_truncated_only", "payment_proof", proofId, "PDF was truncated after its last %%EOF. Metadata was retained because this PDF could not be safely rewritten.", request, 1));
+    statements.push(auditStmt(env, null, "payment_proof.pdf_truncated_only", "payment_proof", proofId, "PDF was truncated after its last %%EOF. Metadata was retained because this PDF could not be safely rewritten.", request, isSample));
   }
   await env.DB.batch(statements);
   return json({ proof: { id: proofId, status: "pending", mime, ...(pdfMetadata ? { pdf_metadata: pdfMetadata } : {}) }, message: "Salamat! We received your payment proof. Our team will check it and record your payment. Your balance will update after that." }, 201, request);
