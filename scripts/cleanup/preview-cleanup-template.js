@@ -252,6 +252,28 @@ for(const [t,list] of Object.entries(known.phase4||{})){
  }
 }
 
+// Recorded Phase 4 follow-up and slice 2 fixtures. Only exact recorded ids on sample rows are removed.
+const slice2Tables=new Set(['events','shifts','leave_requests','attendance','inventory_items','run_sheet_steps','checklists','checklist_items','incidents','event_arrivals','attachments','contracts','signatures','payments','pos_sales','post_event_feedback','contract_versions']);
+for(const [t,list] of Object.entries(known.slice2||{})){
+ if(!slice2Tables.has(t)||never.has(t))throw new Error('Unexpected slice 2 cleanup table '+t);
+ const wanted=new Set(list);
+ for(const r of rows(t)){
+  if(!wanted.has(ident(t,r)))continue;
+  const runText=[r.id,r.title,r.client,r.name,r.reason,r.notes,r.client_name,r.test_run,r.event_id,r.checklist_id,r.contract_id].filter(v=>typeof v==='string').join(' ');
+  const runs=(runText.match(/p2qa-\d{13}-[a-f0-9]{4}/g)||[]);
+  const specialAttendance=t==='attendance'&&/^p4s-attendance-carlo-\d{4}-\d{2}-\d{2}$/.test(r.id)&&r.id===known.slice2Attendance;
+  const contractVersion=t==='contract_versions'&&(known.slice2.contracts||[]).includes(r.contract_id);
+  if(r.is_sample===1&&(runs.some(run=>allowedRuns.has(run))||specialAttendance||contractVersion))add(t,r);
+  else uncertain.push({table:t,id:ident(t,r),reason:'slice 2 fixture markers did not all match'});
+ }
+}
+{
+ const recordedEvents=new Set(known.slice2?.events||[]);
+ for(const r of rows('post_event_feedback'))if(recordedEvents.has(r.event_id)&&ids('events').has(r.event_id)&&r.is_sample===1)add('post_event_feedback',r);
+ for(const r of rows('inventory_moves'))if((known.slice2?.inventory_items||[]).includes(r.item_id)&&ids('inventory_items').has(r.item_id)&&r.is_sample===1)add('inventory_moves',r);
+ for(const r of rows('shifts'))if(recordedEvents.has(r.event_id)&&ids('events').has(r.event_id)&&r.is_sample===1)add('shifts',r);
+}
+
 const p2payments=new Set(sel('phase2_payment_meta').map(r=>r.id));
 for(const l of sel('pos_ledger'))if(l.source_type==='event_payment')p2payments.add(l.source_id);
 for(const r of rows('payments')){
