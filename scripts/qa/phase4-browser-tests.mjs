@@ -247,7 +247,7 @@ try {
       for (const k of keys) for (const r of await (await caches.open(k)).keys()) urls.push(r.url);
       return { keys, urls, csp: window.__csp };
     });
-    assert.deepEqual(info.keys, ["mg-portal-shell-v2-p19"]);
+    assert.deepEqual(info.keys, ["mg-portal-shell-v2-p20"]);
     assert.ok(info.urls.some((u) => u.endsWith("/assets/js/portal/oversight.js")));
     assert.ok(!info.urls.some((u) => new URL(u).pathname.startsWith("/api/") || u.startsWith(API)));
     assert.deepEqual(info.csp, []);
