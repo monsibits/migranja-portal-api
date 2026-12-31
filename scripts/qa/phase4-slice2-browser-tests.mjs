@@ -210,7 +210,7 @@ try {
       assert.doesNotMatch(offlineReport, money);
 
       const keys = await page.evaluate(() => caches.keys());
-      assert.deepEqual(keys, ["mg-portal-shell-v2-p18"]);
+      assert.deepEqual(keys, ["mg-portal-shell-v2-p19"]);
       const cachedApi = await page.evaluate(async () => {
         const urls = [];
         for (const k of await caches.keys()) for (const r of await (await caches.open(k)).keys()) if (new URL(r.url).pathname.startsWith("/api/")) urls.push(r.url);
