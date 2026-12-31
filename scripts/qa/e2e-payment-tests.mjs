@@ -27,7 +27,7 @@ async function setup(label) {
   out.contracts[ct.data.contract.id] = title;
   const sched = await req(owner, "POST", "/api/payment-schedules", { contract_id: ct.data.contract.id, event_id: ev.data.event.id, uuid: crypto.randomUUID(), installments: [
     { kind: "deposit", due_date: day, amount: "4000.00" },
-    { kind: "balance", due_date: "2034-01-01", amount: "8000.00" }
+    { kind: "balance", due_date: new Date(Date.parse(day) + 7 * 86400000).toISOString().slice(0, 10), amount: "8000.00" }
   ] });
   assert.equal(sched.status, 201, JSON.stringify(sched.data));
   save();
