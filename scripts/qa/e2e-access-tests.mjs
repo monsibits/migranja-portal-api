@@ -88,7 +88,8 @@ await test("E2E-1: Staff home, offline bundle and dashboard list only assigned e
   const upcoming = (dash.data.upcoming || []).map((e) => e.id);
   assert.ok(!upcoming.includes(other.id), "unassigned event on Staff dashboard");
   for (const role of [["owner", owner], ["admin", admin]]) {
-    const all = await req(role[1], "GET", "/api/event-mode/home?all=1");
+    // Start at the test date because this list returns only the first 30 events.
+    const all = await req(role[1], "GET", "/api/event-mode/home?all=1&date=" + day);
     const seen = (all.data.events || []).map((e) => e.id);
     assert.ok(seen.includes(other.id), `${role[0]} should still see unassigned events`);
   }
