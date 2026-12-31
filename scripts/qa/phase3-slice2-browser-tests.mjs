@@ -176,7 +176,7 @@ try {
       assert(!info.overflow, `horizontal overflow at ${size}`);
       assert(!info.wrapped, `schedule values wrap at ${size}`);
       assert(!info.cramped, `status cramped at ${size}`);
-      assert(JSON.stringify(info.dates) === JSON.stringify(["4 Jan 2027", "3 May 2027"]), `dates ${info.dates.join(", ")}`);
+      assert(JSON.stringify(info.dates) === JSON.stringify(["Jan 4, 2027", "May 3, 2027"]), `dates ${info.dates.join(", ")}`);
       const aligned = await page.evaluate(() => [...document.querySelectorAll(".client-schedule__meta dd")].every((dd) => {
         const dt = dd.previousElementSibling;
         if (!dt || dt.tagName !== "DT") return false;
