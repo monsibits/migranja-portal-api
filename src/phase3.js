@@ -692,6 +692,7 @@ async function clientSign(env, request, link, body) {
   if (problem) return json({ error: problem }, 400, request);
   const marker = readTestRun(env, body.test_run);
   if (marker.error) return json({ error: "Invalid test marker." }, 400, request);
+  const isSample = await clientRecordSample(env, link, contract);
   const id = randomId();
   const nowDate = new Date();
   const now = nowDate.toISOString();
@@ -703,16 +704,16 @@ async function clientSign(env, request, link, body) {
       env.DB.prepare("UPDATE contracts SET status = 'signed', signed_at = ?, updated_at = ? WHERE id = ?").bind(now, now, contract.id),
       env.DB.prepare(
         `INSERT INTO signatures (id, link_id, contract_id, signer_name, signed_at, image_key, document_hash, consent_text, ip, user_agent, is_sample, created_at, created_by, test_run)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, NULL, ?)`
-      ).bind(id, link.id, contract.id, name, now, `signature_documents:${id}`, hash, CONSENT_TEXT, ip, ua, now, marker.run),
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`
+      ).bind(id, link.id, contract.id, name, now, `signature_documents:${id}`, hash, CONSENT_TEXT, ip, ua, isSample, now, marker.run),
       env.DB.prepare(
         `INSERT INTO signature_documents (signature_id, contract_id, snapshot_json, document_hash, signature_png, signed_at_manila, is_sample, created_at, test_run, contract_version_id)
-         VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`
-      ).bind(id, contract.id, JSON.stringify(snapshot), hash, bytesToB64(png), manila, now, marker.run, versionId),
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).bind(id, contract.id, JSON.stringify(snapshot), hash, bytesToB64(png), manila, isSample, now, marker.run, versionId),
       env.DB.prepare(
         `INSERT INTO audit_log (id, at, user_id, role, action, entity, entity_id, detail, ip, is_sample)
-         VALUES (?, ?, NULL, 'client', 'contract.sign', 'contract', ?, ?, ?, 1)`
-      ).bind(randomId(), now, contract.id, JSON.stringify({ signature_id: id, signer_name: name, signed_at_manila: manila, document_hash: hash, version: snapshot.version, version_id: versionId }), ip)
+         VALUES (?, ?, NULL, 'client', 'contract.sign', 'contract', ?, ?, ?, ?)`
+      ).bind(randomId(), now, contract.id, JSON.stringify({ signature_id: id, signer_name: name, signed_at_manila: manila, document_hash: hash, version: snapshot.version, version_id: versionId }), ip, isSample)
     ]);
   } catch (err) {
     const again = await signatureFor(env, contract.id);
@@ -821,12 +822,13 @@ async function setFollowUp(request, env, user, leadId) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return json({ error: "Please choose a follow-up date." }, 400, request);
   const marker = readTestRun(env, body.test_run);
   if (marker.error) return json({ error: "Invalid test marker." }, 400, request);
-  const lead = await env.DB.prepare("SELECT id FROM leads WHERE id = ?").bind(leadId).first();
+  const lead = await env.DB.prepare("SELECT id, is_sample FROM leads WHERE id = ?").bind(leadId).first();
+  const isSample = previewOnly(env) || lead?.is_sample || user.is_sample ? 1 : 0;
   if (!lead) return json({ error: "That lead was not found." }, 404, request);
   await env.DB.prepare(
-    `INSERT INTO lead_followups (lead_id, follow_up_on, is_sample, created_at, created_by, test_run) VALUES (?, ?, 1, ?, ?, ?)
+    `INSERT INTO lead_followups (lead_id, follow_up_on, is_sample, created_at, created_by, test_run) VALUES (?, ?, ?, ?, ?, ?)
      ON CONFLICT(lead_id) DO UPDATE SET follow_up_on = excluded.follow_up_on`
-  ).bind(leadId, day, isoNow(), user.id, marker.run).run();
+  ).bind(leadId, day, isSample, isoNow(), user.id, marker.run).run();
   return json({ lead_id: leadId, follow_up_on: day }, 200, request);
 }
 
@@ -847,7 +849,7 @@ async function newContractVersion(request, env, user, contractId) {
          FROM contract_current_content k
          WHERE k.contract_id = ? AND NOT EXISTS (SELECT 1 FROM signatures s WHERE s.contract_id = k.contract_id)`
       ).bind(randomId(), now, user.id, contractId),
-      auditStmt(env, user, "contract.new_version", "contract", contractId, null, request, 1)
+      auditStmt(env, user, "contract.new_version", "contract", contractId, null, request, previewOnly(env) || contract.is_sample || user.is_sample ? 1 : 0)
     ]);
   } catch (err) {
     throw err;
@@ -903,12 +905,12 @@ async function proofDetail(request, env, user, id) {
 async function reviewProof(request, env, user, id) {
   if (!isOwnerRole(user)) return json({ error: "Only the Owner can review payment proofs." }, 403, request);
   if (!originAllowed(request) || !request.headers.get("Origin")) return json({ error: "This request is not allowed from that page." }, 403, request);
-  const p = await env.DB.prepare("SELECT id, status FROM payment_proofs WHERE id = ?").bind(id).first();
+  const p = await env.DB.prepare("SELECT id, status, is_sample FROM payment_proofs WHERE id = ?").bind(id).first();
   if (!p) return json({ error: "That payment proof was not found." }, 404, request);
   const now = isoNow();
   await env.DB.batch([
     env.DB.prepare("UPDATE payment_proofs SET status = 'reviewed', reviewed_by = ?, reviewed_at = ? WHERE id = ?").bind(user.id, now, id),
-    auditStmt(env, user, "payment_proof.reviewed", "payment_proof", id, JSON.stringify({ note: "reviewed only; payment recorded separately" }), request, 1)
+    auditStmt(env, user, "payment_proof.reviewed", "payment_proof", id, JSON.stringify({ note: "reviewed only; payment recorded separately" }), request, p.is_sample ? 1 : 0)
   ]);
   return json({ proof: { id, status: "reviewed", reviewed_at: now }, next_step: "Record the payment manually in Sales → Payments." }, 200, request);
 }
