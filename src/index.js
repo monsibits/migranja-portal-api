@@ -485,6 +485,10 @@ async function handle(request, env, url, requestId) {
   const user = await requireUser(request, env);
   if (user instanceof Response) return user;
 
+  const badDate = invalidDateParam(url);
+  if (badDate) return json({ error: `Please enter a valid ${badDate}.` }, 400, request);
+
+
   if (user.must_change_password) {
     const key = `${request.method} ${url.pathname}`;
     if (!ALLOW_WHILE_PASSWORD_CHANGE.has(key)) {
@@ -638,9 +642,6 @@ async function handle(request, env, url, requestId) {
     if (!allow(user, "audit", "read")) return deny(request);
     return listAudit(env, request);
   }
-
-  const badDate = invalidDateParam(url);
-  if (badDate) return json({ error: `Please enter a valid ${badDate}.` }, 400, request);
 
   const p4Response = await handlePhase4(request, env, user, url);
   if (p4Response) return p4Response;
