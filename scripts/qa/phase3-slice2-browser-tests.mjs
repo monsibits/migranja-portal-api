@@ -226,10 +226,12 @@ try {
     await page.waitForSelector(".client-signed-card");
     assert(await page.locator(".client-signed-card").count() === 1, "expected one signed contract card");
     assert(/^Signed contract/.test(await page.textContent(".client-signed-card h2")), "signed contract heading");
-    assert(await page.locator(".client-signed-card .client-technical").count() === 1, "technical details missing");
-    assert(await page.locator(".client-signed-card .client-technical[open]").count() === 0, "technical details should start collapsed");
+    // The document hash lives in the collapsed verification details of the signed copy.
     await page.getByRole("button", { name: "View and print signed copy" }).click();
     await page.waitForSelector(".signed-copy");
+    assert(await page.locator(".signed-copy .client-technical").count() === 1, "technical details missing from signed copy");
+    assert(await page.locator(".signed-copy .client-technical[open]").count() === 0, "technical details should start collapsed");
+    assert(/SHA-256: [0-9a-f]{64}/.test(await page.textContent(".signed-copy .client-technical")), "document hash missing from verification details");
     const copy = await page.textContent(".signed-copy");
     assert(copy.includes("Sample Signer") && /SHA-256/.test(copy) && /Asia\/Manila/.test(copy), "signed copy incomplete");
     assert(await page.locator(".client-signature-img").evaluate((img) => img.complete && img.naturalWidth > 0), "signature image missing");

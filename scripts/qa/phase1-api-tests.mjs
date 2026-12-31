@@ -394,7 +394,7 @@ await test("F1", "Event Mode creates reject missing events and missing photo tar
     }});
     assert.equal(sync.status, 200);
     assert.equal(sync.json.results[0].ok, false, `${entity} offline create accepted`);
-    assert.equal(sync.json.results[0].status, 403, `${entity} offline: ${sync.text}`);
+    assert.equal(sync.json.results[0].status, entity === "attachment" ? 404 : 403, `${entity} offline: ${sync.text}`);
   }
   for (const entity of ["event", "checklist", "checklist_item", "incident", "run_sheet_step", "arrival"]) {
     const r = await req("/api/attachments", { method: "POST", token: staff1Tok, body: { entity, entity_id: "missing-photo-target", event_id: todayEventId, ...photo } });
@@ -474,7 +474,7 @@ await test("F6", "Portal security headers and final service worker cache URLs", 
     assert.ok((r.headers.get("permissions-policy") || "").includes("camera=(self)"));
   }
   const sw = await (await fetch(SITE + "/portal/sw.js")).text();
-  assert.ok(sw.includes("mg-portal-shell-v2-p24"));
+  assert.ok(sw.includes("mg-portal-shell-v2-p25"));
   assert.ok(!sw.includes('"/portal/offline.html"'));
   const list = JSON.parse(sw.match(/const SHELL_URLS = (\[[\s\S]*?\]);/)[1]);
   for (const path of list) {

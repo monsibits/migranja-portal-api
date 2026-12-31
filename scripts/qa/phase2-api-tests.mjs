@@ -84,7 +84,7 @@ let itemA, itemB, itemExpo, invExpo, shiftA, shiftB, eventId, createdSaleIds = [
 
 // Find an existing sample event for event-channel sales
 const evRes = await req(tOwner, "GET", "/api/events");
-eventId = (evRes.data.events || []).find((e) => e.status !== "Cancelled")?.id;
+eventId = (evRes.data.events || []).find((e) => e.status !== "Cancelled" && !String(e.id).startsWith("p2qa-1798689451"))?.id;
 
 await test("B1 Sample data & catalog present", async () => {
   const cat = await req(tOwner, "GET", "/api/pos/catalog");
