@@ -1,3 +1,5 @@
+import { requirePreview } from "../test-target.mjs";
+requirePreview("phase4-d1-export.mjs");
 // Prints a Cloudflare connector script that reads the records used by the oversight test.
 // The script is read-only and is fixed to the preview database.
 const tables = {

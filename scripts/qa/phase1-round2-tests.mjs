@@ -5,7 +5,7 @@ import fs from "node:fs";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { getPreviewFixtures } from "./preview-fixtures.mjs";
+import { getPreviewFixtures, manilaDate } from "./preview-fixtures.mjs";
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || "playwright").catch(() => import("/workspace/newyear-qa/node_modules/playwright/index.mjs"));
 const PREVIEW_CREDENTIALS = process.env.PREVIEW_CREDENTIALS_FILE || ((await import("node:fs")).existsSync(new URL("../../.sample-staff-preview", import.meta.url))
   ? new URL("../../.sample-staff-preview", import.meta.url)
@@ -180,6 +180,19 @@ await test("R2-3-reject", "Uploads whose metadata cannot be removed are rejected
 });
 
 await test("SEED-DATES", "Event Mode home lists the today and tomorrow sample events", async () => {
+  // The seed sets relative dates only when applied. Refresh the two permanent preview samples each run.
+  for (const [id, query, offset] of [["evt-em-today", "Mendoza-Reyes Wedding", 0], ["evt-em-tomorrow", "Villa Clara Year-End Dinner", 1]]) {
+    const list = await req(`/api/events?q=${encodeURIComponent(query)}`, { token: tokens.owner });
+    assert.equal(list.status, 200, list.text);
+    const event = (list.json.events || []).find((e) => e.id === id);
+    assert.ok(event, `${id} not found`);
+    assert.equal(Number(event.is_sample), 1, `${id} is not sample data`);
+    const date = manilaDate(offset);
+    if (event.date !== date) {
+      const moved = await req(`/api/events/${id}`, { method: "PATCH", token: tokens.owner, body: { date } });
+      assert.equal(moved.status, 200, moved.text);
+    }
+  }
   const r = await req("/api/event-mode/home", { token: tokens.staff });
   assert.equal(r.status, 200);
   const today = r.json.events.find((e) => e.id === "evt-em-today");

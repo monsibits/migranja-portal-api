@@ -1,3 +1,5 @@
+import { requirePreview } from "../test-target.mjs";
+requirePreview("phase4-report-d1-export.mjs");
 // Read-only preview export for the independent post-event report check.
 import fs from "node:fs";
 const file = process.env.P4R_FIXTURE || "/workspace/migranja-v2/phase4-slice2/report-records.json";

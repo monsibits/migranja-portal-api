@@ -175,6 +175,7 @@ try {
       } catch (e) {
         throw new Error(`${e.message}\nSchedule: ${await page.locator("#main").innerText()}`.slice(0, 1800));
       }
+      await layout(page, "[data-my-schedule]", "my-schedule-online");
       const online = await page.locator("[data-my-schedule]").innerText();
       assert.match(online, /All times are Manila time/);
       assert.match(online, /SAMPLE report/);
@@ -208,6 +209,7 @@ try {
       const offlineReport = await page.locator("[data-post-event-report]").innerText();
       assert.match(offlineReport, /Offline operational copy downloaded/);
       assert.doesNotMatch(offlineReport, money);
+      await layout(page, "[data-post-event-report]", "report-offline");
 
       const keys = await page.evaluate(() => caches.keys());
       assert.deepEqual(keys, ["mg-portal-shell-v2-p21"]);
@@ -219,10 +221,16 @@ try {
       assert.deepEqual(cachedApi, []);
 
       await context.setOffline(false);
+      await page.setViewportSize({ width: 768, height: 1024 });
       await page.reload({ waitUntil: "domcontentloaded" });
       await page.waitForSelector("#app-screen:not([hidden])");
-      await page.locator("[data-account-toggle]").click();
-      await page.locator("[data-logout]").click();
+      await page.waitForLoadState("networkidle");
+      const logout = page.locator("[data-logout]");
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (!(await logout.isVisible())) await page.locator("[data-account-toggle]").click();
+        try { await logout.click({ timeout: 5000 }); break; }
+        catch (e) { if (attempt === 2) throw e; }
+      }
       await page.waitForSelector('input[name="email"]');
       await page.waitForFunction(async (uid) => !(await indexedDB.databases()).some((d) => d.name === `mg_event_mode_v2_${uid}`), CARLO);
       assert.deepEqual(await stored(page), {});
@@ -315,6 +323,16 @@ try {
       await page.evaluate(async (uid) => (await import("/assets/js/portal/offline-db.js")).clearUserOfflineData(uid), CARLO);
     } finally { await context.close(); }
   });
+
+  for (const role of ["owner", "admin", "staff"]) {
+    await test(`D8: ${role} post-event report list at three sizes`, async () => {
+      const { context, page } = await open(role);
+      try {
+        await go(page, "#/post-event-report", ".per-list");
+        await layout(page, "#main .per", "report-list");
+      } finally { await context.close(); }
+    });
+  }
 
   await test("D8: no browser errors or CSP violations", async () => assert.deepEqual(errors, []));
 } finally {

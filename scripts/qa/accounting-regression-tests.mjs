@@ -48,7 +48,9 @@ function load(source, db, demo = true) {
     json: (body, status) => ({ body: JSON.parse(JSON.stringify(body)), status })
   });
   const helpers = slice(current, "function periodParams(request)", "async function pnlReport");
-  vm.runInContext(helpers + "\n" + slice(current, "function withPesos(", "function stripMoneyFields(") + "\n" + source, ctx);
+  // The extracted sections run as a classic script, so remove top-level exports.
+  const script = helpers + "\n" + slice(current, "function withPesos(", "function stripMoneyFields(") + "\n" + source;
+  vm.runInContext(script.replace(/^export (?=(?:async )?function\b)/gm, ""), ctx);
   const env = { DB: { prepare(sql) { return { bind(...args) { return { first: async () => { const r = db.prepare(sql).get(...args); return r ? { ...r } : null; } }; } }; } } };
   const user = { id: "owner", role: "owner" };
   return async (name, query = `from=${day}&to=${day}`) => {
