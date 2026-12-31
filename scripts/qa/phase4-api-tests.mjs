@@ -136,8 +136,10 @@ for (const [i, week] of [base, add(base, -7), add(base, 7)].entries()) {
         const [route, query] = href.slice(2).split("?");
         const p = new URLSearchParams(query);
         if (group === "overdue_payments") {
-          if (record.event_id) { assert.equal(route, "events"); assert.equal(p.get("sheet"), record.event_id); assert.equal(p.get("payment"), record.id); }
-          else if (record.contract_id) { assert.equal(route, "sales"); assert.equal(p.get("contract"), record.contract_id); }
+          const linkedContract = T.contracts.find((c) => c.id === record.contract_id);
+          const linkedEvent = record.event_id || linkedContract?.event_id;
+          if (linkedEvent && T.events.some((e) => e.id === linkedEvent)) { assert.equal(route, "events"); assert.equal(p.get("sheet"), linkedEvent); assert.equal(p.get("payment"), record.id); }
+          else if (record.contract_id) { assert.equal(route, "sales"); assert.equal(p.get("contract"), record.contract_id); assert.equal(p.get("payment"), record.id); }
           else assert.equal(p.get("payment"), record.id);
         } else if (group === "open_incidents") {
           assert.equal(route, "event-mode"); assert.equal(p.get("event"), record.event_id);
