@@ -1,0 +1,283 @@
+{
+  "at": "2026-12-31T04:32:42.556Z",
+  "inventory": {
+    "accounts": {
+      "sample": 0,
+      "other": 14,
+      "total": 14
+    },
+    "announcements": {
+      "sample": 2,
+      "other": 0,
+      "total": 2
+    },
+    "areas": {
+      "sample": 0,
+      "other": 6,
+      "total": 6
+    },
+    "attendance": {
+      "sample": 63,
+      "other": 1,
+      "total": 64
+    },
+    "audit_log": {
+      "sample": 624,
+      "other": 11,
+      "total": 635
+    },
+    "cash_advances": {
+      "sample": 3,
+      "other": 0,
+      "total": 3
+    },
+    "checklist_items": {
+      "sample": 17,
+      "other": 0,
+      "total": 17
+    },
+    "checklists": {
+      "sample": 5,
+      "other": 0,
+      "total": 5
+    },
+    "clients": {
+      "sample": 10,
+      "other": 0,
+      "total": 10
+    },
+    "contracts": {
+      "sample": 3,
+      "other": 0,
+      "total": 3
+    },
+    "event_details": {
+      "sample": 7,
+      "other": 0,
+      "total": 7
+    },
+    "event_item_allocations": {
+      "sample": 3,
+      "other": 0,
+      "total": 3
+    },
+    "events": {
+      "sample": 55,
+      "other": 0,
+      "total": 55
+    },
+    "expenses": {
+      "sample": 76,
+      "other": 0,
+      "total": 76
+    },
+    "hk_template_items": {
+      "sample": 10,
+      "other": 0,
+      "total": 10
+    },
+    "hk_templates": {
+      "sample": 3,
+      "other": 0,
+      "total": 3
+    },
+    "inventory_items": {
+      "sample": 10,
+      "other": 0,
+      "total": 10
+    },
+    "inventory_moves": {
+      "sample": 4,
+      "other": 0,
+      "total": 4
+    },
+    "issues": {
+      "sample": 5,
+      "other": 0,
+      "total": 5
+    },
+    "leads": {
+      "sample": 8,
+      "other": 0,
+      "total": 8
+    },
+    "leave_requests": {
+      "sample": 1,
+      "other": 0,
+      "total": 1
+    },
+    "packages": {
+      "sample": 6,
+      "other": 0,
+      "total": 6
+    },
+    "payment_schedule": {
+      "sample": 3,
+      "other": 0,
+      "total": 3
+    },
+    "payments": {
+      "sample": 66,
+      "other": 0,
+      "total": 66
+    },
+    "payroll_entries": {
+      "sample": null,
+      "other": null,
+      "total": 0
+    },
+    "payroll_lines": {
+      "sample": 9,
+      "other": 0,
+      "total": 9
+    },
+    "payroll_periods": {
+      "sample": 3,
+      "other": 0,
+      "total": 3
+    },
+    "petty_cash": {
+      "sample": 3,
+      "other": 0,
+      "total": 3
+    },
+    "po_lines": {
+      "sample": 3,
+      "other": 0,
+      "total": 3
+    },
+    "purchase_orders": {
+      "sample": 3,
+      "other": 0,
+      "total": 3
+    },
+    "quote_lines": {
+      "sample": 8,
+      "other": 0,
+      "total": 8
+    },
+    "quotes": {
+      "sample": 5,
+      "other": 0,
+      "total": 5
+    },
+    "requests": {
+      "sample": 4,
+      "other": 0,
+      "total": 4
+    },
+    "shifts": {
+      "sample": 18,
+      "other": 0,
+      "total": 18
+    },
+    "staff_profiles": {
+      "sample": 3,
+      "other": 0,
+      "total": 3
+    },
+    "stock_locations": {
+      "sample": 0,
+      "other": 2,
+      "total": 2
+    },
+    "suppliers": {
+      "sample": 3,
+      "other": 0,
+      "total": 3
+    },
+    "tasks": {
+      "sample": 6,
+      "other": 0,
+      "total": 6
+    },
+    "users": {
+      "sample": 4,
+      "other": 2,
+      "total": 6
+    },
+    "venues": {
+      "sample": 0,
+      "other": 3,
+      "total": 3
+    }
+  },
+  "users": [
+    {
+      "role": "admin",
+      "is_sample": 0,
+      "n": 1
+    },
+    {
+      "role": "admin",
+      "is_sample": 1,
+      "n": 1
+    },
+    {
+      "role": "owner",
+      "is_sample": 0,
+      "n": 1
+    },
+    {
+      "role": "owner",
+      "is_sample": 1,
+      "n": 1
+    },
+    {
+      "role": "staff",
+      "is_sample": 1,
+      "n": 2
+    }
+  ],
+  "testUsers": [
+    {
+      "role": "admin",
+      "n": 1
+    },
+    {
+      "role": "owner",
+      "n": 1
+    },
+    {
+      "role": "staff",
+      "n": 2
+    }
+  ],
+  "previewMigrations": [
+    {
+      "id": 1,
+      "name": "0001_baseline.sql",
+      "applied_at": "2026-12-29 15:08:13"
+    },
+    {
+      "id": 2,
+      "name": "0002_round2.sql",
+      "applied_at": "2026-12-29 15:08:14"
+    },
+    {
+      "id": 3,
+      "name": "0003_round3.sql",
+      "applied_at": "2026-12-29 15:08:15"
+    },
+    {
+      "id": 4,
+      "name": "0004_round5.sql",
+      "applied_at": "2026-12-29 15:08:16"
+    },
+    {
+      "id": 5,
+      "name": "0005_demo_mode.sql",
+      "applied_at": "2026-12-29 15:08:17"
+    },
+    {
+      "id": 6,
+      "name": "0006_phase1_event_mode.sql",
+      "applied_at": "2026-12-29 15:08:18"
+    },
+    {
+      "id": 7,
+      "name": "0007_round1b_sync.sql",
+      "applied_at": "2026-12-29 16:06:59"
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "v1_commit": "4bd2276",
+  "static_sql_checked": 166,
+  "static_sql_ok": 166,
+  "failed_or_unavailable": [],
+  "basic_event_and_contract_writes": "passed",
+  "contract_versions_created": 2
+}
