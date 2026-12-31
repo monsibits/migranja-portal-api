@@ -70,8 +70,8 @@ def main():
         before = snapshot(db)
         result["initial_tables"] = len(before)
         applied = {m["name"] for m in export["migrations"]}
-        migrations = [p for p in sorted((ROOT/"migrations").glob("*.sql")) if "0006" <= p.name[:4] <= "0014" and p.name not in applied]
-        assert len(migrations) == 9
+        migrations = [p for p in sorted((ROOT/"migrations").glob("*.sql")) if "0006" <= p.name[:4] <= "0015" and p.name not in applied]
+        assert len(migrations) == 10
         versions_before_11 = None
         for p in migrations:
             assert Path(db.execute("PRAGMA database_list").fetchone()[2]).parent == Path(tmp)

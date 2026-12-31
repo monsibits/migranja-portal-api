@@ -35,7 +35,7 @@
     {
       "migration": "0006_phase1_event_mode.sql",
       "status": "passed",
-      "ms": 13.85,
+      "ms": 14.15,
       "sha256": "a9807835d6f64c3fca0ac0d0db40b402f620bff5e44c462061e002886e380814",
       "tables": 53,
       "foreign_key_issues": 0
@@ -43,7 +43,7 @@
     {
       "migration": "0007_round1b_sync.sql",
       "status": "passed",
-      "ms": 4.38,
+      "ms": 4.32,
       "sha256": "8f15fbaa2b1f633cebf23a7189702215760b26b204ccb4df47ae6669b5b9b1b8",
       "tables": 53,
       "foreign_key_issues": 0
@@ -51,7 +51,7 @@
     {
       "migration": "0008_phase2_pos.sql",
       "status": "passed",
-      "ms": 4.55,
+      "ms": 5.13,
       "sha256": "9c4a29fae123da024c8eb2623c41491518fc0da67d560eb420a1b66051ed643a",
       "tables": 72,
       "foreign_key_issues": 0
@@ -59,7 +59,7 @@
     {
       "migration": "0009_phase3_client_links.sql",
       "status": "passed",
-      "ms": 1.84,
+      "ms": 2.03,
       "sha256": "bfbb06400859bc435d211f2f52b072fad82385c56704e1ac09db7c4ad21846cd",
       "tables": 75,
       "foreign_key_issues": 0
@@ -67,7 +67,7 @@
     {
       "migration": "0010_phase3_slice2.sql",
       "status": "passed",
-      "ms": 1.82,
+      "ms": 1.93,
       "sha256": "f4e64e4b572262745253b416676f13e83618e6f60cfe57f87da29d478f1b3a24",
       "tables": 79,
       "foreign_key_issues": 0
@@ -75,7 +75,7 @@
     {
       "migration": "0011_contract_version_history.sql",
       "status": "passed",
-      "ms": 9.4,
+      "ms": 11.13,
       "sha256": "31bf5e816e59d8f1f568af8e9ddcd20e477283d30dfde4ed132c8ec84fab613d",
       "tables": 79,
       "foreign_key_issues": 0
@@ -83,7 +83,7 @@
     {
       "migration": "0012_signed_contract_locks.sql",
       "status": "passed",
-      "ms": 2.07,
+      "ms": 2.18,
       "sha256": "113bc8f25723dc21bcc40d48545136d326f79286107d5b57b3bbf41d844bd0fb",
       "tables": 80,
       "foreign_key_issues": 0
@@ -91,7 +91,7 @@
     {
       "migration": "0013_phase4_post_event_feedback.sql",
       "status": "passed",
-      "ms": 1.56,
+      "ms": 1.94,
       "sha256": "8b1dc083de2ba01aefe8a7a2089f0c77e8afbd857b461fe3f09ef70198956e62",
       "tables": 81,
       "foreign_key_issues": 0
@@ -99,9 +99,17 @@
     {
       "migration": "0014_phase4_feedback_last_editor.sql",
       "status": "passed",
-      "ms": 5.56,
+      "ms": 4.26,
       "sha256": "cf1e901acd36ff3e2ab9e7011aa16757c8f991c534321236c9594726c2956353",
       "tables": 81,
+      "foreign_key_issues": 0
+    },
+    {
+      "migration": "0015_refund_allocation_reversals.sql",
+      "status": "passed",
+      "ms": 2.8,
+      "sha256": "05eb61cf6ccb06a0d24c241157100519ee76709526fda72a666fd24ca27ac69b",
+      "tables": 82,
       "foreign_key_issues": 0
     }
   ],
@@ -114,7 +122,7 @@
     "payments": 2,
     "quotes": 2
   },
-  "final_tables": 81,
+  "final_tables": 82,
   "final_migrations": [
     "0001_baseline.sql",
     "0002_round2.sql",
@@ -129,7 +137,8 @@
     "0011_contract_version_history.sql",
     "0012_signed_contract_locks.sql",
     "0013_phase4_post_event_feedback.sql",
-    "0014_phase4_feedback_last_editor.sql"
+    "0014_phase4_feedback_last_editor.sql",
+    "0015_refund_allocation_reversals.sql"
   ],
   "schema_compared_with_fresh": {
     "only_rehearsed": [],

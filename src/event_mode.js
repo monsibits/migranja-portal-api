@@ -504,16 +504,19 @@ async function eventModeHome(env, request, user) {
   const today = url.searchParams.get("date") || todayISO();
   const tomorrow = addDaysISO(today, 1);
   const showAll = url.searchParams.get("all") === "1";
+  // Filter Staff assignments before applying the limit, so other events cannot hide assigned ones.
+  const staffFilter = staffOnly(user) ? " AND EXISTS (SELECT 1 FROM shifts st WHERE st.staff_id = ? AND st.event_id = e.id)" : "";
+  const staffParams = staffOnly(user) ? [user.id] : [];
   const sql = showAll
     ? `SELECT e.*, u.name AS coordinator_name, c.contact AS client_contact
        FROM events e LEFT JOIN users u ON u.id = e.coordinator_id LEFT JOIN clients c ON c.id = e.client_id
-       WHERE e.status != 'Cancelled' AND e.date >= ? ORDER BY e.date ASC LIMIT 30`
+       WHERE e.status != 'Cancelled' AND e.date >= ?${staffFilter} ORDER BY e.date ASC LIMIT 30`
     : `SELECT e.*, u.name AS coordinator_name, c.contact AS client_contact
        FROM events e LEFT JOIN users u ON u.id = e.coordinator_id LEFT JOIN clients c ON c.id = e.client_id
-       WHERE e.status != 'Cancelled' AND e.date >= ? AND e.date <= ? ORDER BY e.date ASC`;
+       WHERE e.status != 'Cancelled' AND e.date >= ? AND e.date <= ?${staffFilter} ORDER BY e.date ASC`;
   const rawEvents = showAll
-    ? (await env.DB.prepare(sql).bind(today).all()).results || []
-    : (await env.DB.prepare(sql).bind(today, tomorrow).all()).results || [];
+    ? (await env.DB.prepare(sql).bind(today, ...staffParams).all()).results || []
+    : (await env.DB.prepare(sql).bind(today, tomorrow, ...staffParams).all()).results || [];
   const assigned = await staffAssignedEventIds(env, user);
   const events = [];
   for (const raw of rawEvents) {

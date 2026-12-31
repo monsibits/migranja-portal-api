@@ -233,7 +233,7 @@ try {
     assert(await page.locator(".signed-copy .client-technical[open]").count() === 0, "technical details should start collapsed");
     assert(/SHA-256: [0-9a-f]{64}/.test(await page.textContent(".signed-copy .client-technical")), "document hash missing from verification details");
     const copy = await page.textContent(".signed-copy");
-    assert(copy.includes("Sample Signer") && /SHA-256/.test(copy) && /Asia\/Manila/.test(copy), "signed copy incomplete");
+    assert(copy.includes("Sample Signer") && /SHA-256/.test(copy) && /Manila time/.test(copy), "signed copy incomplete");
     assert(await page.locator(".client-signature-img").evaluate((img) => img.complete && img.naturalWidth > 0), "signature image missing");
     await page.evaluate(() => { window.print = () => { window.__printed = document.body.classList.contains("client-printing"); }; });
     await page.getByRole("button", { name: "Print or save as PDF" }).click();
