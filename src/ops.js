@@ -1326,6 +1326,55 @@ async function listPayments(env, request, user) {
   return json({ payments, kinds: PAYMENT_KINDS, methods: PAYMENT_METHODS }, 200, request);
 }
 
+
+// Allocate a newly recorded payment in the same step. Existing payments are not changed.
+async function planPaymentAllocation(env, body, kind, amountCents) {
+  if (kind === "refund") return { allocations: [], unallocated_cents: 0, warning: null };
+  const chosen = body.schedule_id ? String(body.schedule_id).trim() : "";
+  let contractId = body.contract_id || null;
+  let eventId = body.event_id || null;
+  if (!contractId && body.quote_id) {
+    const ct = await env.DB.prepare("SELECT id, event_id FROM contracts WHERE quote_id = ? ORDER BY created_at DESC LIMIT 1").bind(body.quote_id).first();
+    if (ct) { contractId = ct.id; if (!eventId) eventId = ct.event_id || null; }
+  }
+  if (contractId && !eventId) {
+    const ct = await env.DB.prepare("SELECT event_id FROM contracts WHERE id = ?").bind(contractId).first();
+    if (ct && ct.event_id) eventId = ct.event_id;
+  }
+  const rows = (await env.DB.prepare(
+    `SELECT s.id, s.event_id, s.contract_id, s.due_date,
+            COALESCE(s.amount_cents, CAST(ROUND(s.amount * 100) AS INTEGER)) AS amount_cents,
+            COALESCE((SELECT SUM(a.amount_cents) FROM phase2_allocations a JOIN payments p ON p.id = a.payment_id
+                      WHERE a.schedule_id = s.id AND p.voided_at IS NULL), 0) AS paid_cents
+     FROM payment_schedule s
+     WHERE (? IS NOT NULL AND s.contract_id = ?) OR (? IS NOT NULL AND s.event_id = ?)
+     ORDER BY CASE WHEN s.due_date IS NULL OR s.due_date = '' THEN 1 ELSE 0 END, s.due_date ASC, s.created_at ASC`
+  ).bind(contractId, contractId, eventId, eventId).all()).results || [];
+  const open = rows.map((r) => ({ ...r, remaining: Math.max(0, Number(r.amount_cents || 0) - Number(r.paid_cents || 0)) })).filter((r) => r.remaining > 0);
+  if (chosen) {
+    const target = rows.find((r) => r.id === chosen);
+    if (!target) return { error: "That installment was not found.", status: 404 };
+    const remaining = Math.max(0, Number(target.amount_cents || 0) - Number(target.paid_cents || 0));
+    const take = Math.min(amountCents, remaining);
+    const allocations = take > 0 ? [{ schedule_id: target.id, amount_cents: take }] : [];
+    const left = amountCents - take;
+    return { allocations, unallocated_cents: left, warning: left > 0 ? "This payment was not fully allocated to the chosen installment." : null };
+  }
+  if (!open.length) {
+    const linked = Boolean(contractId || eventId);
+    return { allocations: [], unallocated_cents: linked ? amountCents : 0, warning: linked ? "This payment is not allocated to an installment." : null };
+  }
+  const allocations = [];
+  let left = amountCents;
+  for (const row of open) {
+    if (left <= 0) break;
+    const take = Math.min(left, row.remaining);
+    allocations.push({ schedule_id: row.id, amount_cents: take });
+    left -= take;
+  }
+  return { allocations, unallocated_cents: left, warning: left > 0 ? "Part of this payment is not allocated to an installment." : null };
+}
+
 async function createPayment(request, env, user) {
   if (!requireOrigin(request)) return json({ error: "This request is not allowed from that page." }, 403, request);
   const body = await readJson(request);
@@ -1342,15 +1391,29 @@ async function createPayment(request, env, user) {
   const id = randomId();
   const sample = actorSample(user);
   const assigned = body.receipt_no || body.or_number;
+  const plan = await planPaymentAllocation(env, body, kind.value, centsFromPesos(amount.value));
+  if (plan.error) return json({ error: plan.error }, plan.status || 400, request);
   const writePayment = async (receipt) => {
-    await env.DB.batch([
+    const statements = [
       env.DB.prepare(
         `INSERT INTO payments (id, receipt_no, or_number, event_id, quote_id, contract_id, client_name, kind, amount, method, received_at, notes, created_at, created_by, is_sample, amount_cents)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).bind(id, receipt, receipt, body.event_id || null, body.quote_id || null, body.contract_id || null, body.client_name || "", kind.value, amount.value, method.value, received.value, notes.value, isoNow(), user.id, sample, centsFromPesos(amount.value)),
       auditStmt(env, user, "create", "payments", id, `${receipt} ${amount.value}`, request, sample)
-    ]);
-    return json({ payment: await env.DB.prepare("SELECT * FROM payments WHERE id = ?").bind(id).first() }, 201, request);
+    ];
+    for (const a of plan.allocations) {
+      const allocId = randomId();
+      statements.push(env.DB.prepare(
+        "INSERT INTO phase2_allocations (id, payment_id, schedule_id, amount_cents, is_sample, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)"
+      ).bind(allocId, id, a.schedule_id, a.amount_cents, sample, isoNow(), user.id));
+    }
+    await env.DB.batch(statements);
+    return json({
+      payment: await env.DB.prepare("SELECT * FROM payments WHERE id = ?").bind(id).first(),
+      allocations: plan.allocations,
+      unallocated_cents: plan.unallocated_cents,
+      warning: plan.warning
+    }, 201, request);
   };
   if (assigned) {
     try {
